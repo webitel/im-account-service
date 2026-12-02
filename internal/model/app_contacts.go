@@ -12,13 +12,17 @@ import (
 
 // ValidateInputApp validates InputApp constraints that the proto declares via
 // protovalidate but this service does not enforce automatically (no protovalidate
-// interceptor is registered): the allow_contacts rules and the captcha settings.
+// interceptor is registered): the allow_contacts rules, the captcha and the voip settings.
 func ValidateInputApp(input *v1.InputApp) error {
 	if err := ValidateContactAllowList(input.GetAllowContacts()); err != nil {
 		return err
 	}
 
-	return ValidateAppCaptcha(input.GetCaptcha())
+	if err := ValidateAppCaptcha(input.GetCaptcha()); err != nil {
+		return err
+	}
+
+	return ValidateVoipService(input.GetService().GetVoip())
 }
 
 // ValidateContactAllowList enforces the rules declared on ContactAllowList and

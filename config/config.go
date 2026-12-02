@@ -23,6 +23,27 @@ type Config struct {
 	Pubsub    appconfig.Pubsub   `mapstructure:"pubsub"`
 	Profiler  appconfig.Profiler `mapstructure:"profiler"`
 	Recaptcha RecaptchaConfig    `mapstructure:"recaptcha"`
+	Voip      VoipConfig         `mapstructure:"voip"`
+}
+
+// VoipConfig is the base VoIP / SIP calls configuration, issued to the
+// external Contacts as VoipAccount, unless Application.service.voip is set
+// (then it is used as a whole, NOT merged). Calls are disabled when neither
+// proxy nor ws_uri is set.
+type VoipConfig struct {
+	Proxy      []string      `mapstructure:"proxy"`       // SIP outbound proxy URI(s), e.g.: sip:sip.example.org:5061;transport=tls;lr
+	Registrar  string        `mapstructure:"registrar"`   // SIP registrar URI, if differs from the proxy
+	Expires    int32         `mapstructure:"expires"`     // Registration expiration (seconds) requested by the client
+	WsURI      string        `mapstructure:"ws_uri"`      // SIP over WebSocket URI, for WebRTC clients
+	Video      bool          `mapstructure:"video"`       // Video calls enabled
+	STUN       []string      `mapstructure:"stun"`        // STUN server URL(s)
+	TURN       []string      `mapstructure:"turn"`        // TURN server URL(s)
+	TURNSecret string        `mapstructure:"turn_secret"` // TURN REST API shared secret ; temporary credentials
+	TURNTTL    time.Duration `mapstructure:"turn_ttl"`    // TURN temporary credentials lifetime
+	SecretTTL  time.Duration `mapstructure:"secret_ttl"`  // SIP secret (password) lifetime ; rotated once half of it has elapsed
+	SRTP       string        `mapstructure:"srtp"`        // SRTP policy: disabled | optional | mandatory
+	SRTPKeying []string      `mapstructure:"srtp_keying"` // SRTP keying: sdes | dtls ; in the order of preference
+	Codecs     []string      `mapstructure:"codecs"`      // Codec names, in the order of preference
 }
 
 // The secret is per application (Application.captcha), not global.
@@ -51,6 +72,7 @@ func LoadServerConfig() (*Config, error) {
 	registerServiceFlags()
 	// postgres, redis and pubsub secrets are marked by NewLoader.
 	loader.MarkSecretPath(appconfig.GRPCConnSecretPaths("service.conn")...)
+	loader.MarkSecret("voip.turn_secret")
 	pflag.Parse()
 
 	cfg := &Config{}
@@ -107,6 +129,21 @@ func registerServiceFlags() {
 	appconfig.RegisterGRPCConnFlags(pflag.CommandLine, "service.conn", true)
 	pflag.String("recaptcha.url", "https://www.google.com/recaptcha/api/siteverify", "Google reCAPTCHA siteverify URL")
 	pflag.Duration("recaptcha.timeout", 5*time.Second, "Google reCAPTCHA siteverify request timeout")
+
+	// list values: comma-separated in flags / env ; YAML list in the config file
+	pflag.String("voip.proxy", "", "VoIP: SIP outbound proxy URI(s), e.g.: sip:sip.example.org:5061;transport=tls;lr")
+	pflag.String("voip.registrar", "", "VoIP: SIP registrar URI, if differs from the proxy")
+	pflag.Int32("voip.expires", 0, "VoIP: SIP registration expiration (seconds) requested by the client")
+	pflag.String("voip.ws_uri", "", "VoIP: SIP over WebSocket URI, for WebRTC clients")
+	pflag.Bool("voip.video", false, "VoIP: video calls enabled")
+	pflag.String("voip.stun", "", "VoIP: STUN server URL(s)")
+	pflag.String("voip.turn", "", "VoIP: TURN server URL(s)")
+	pflag.String("voip.turn_secret", "", "VoIP: TURN REST API shared secret, to issue temporary credentials")
+	pflag.Duration("voip.turn_ttl", 12*time.Hour, "VoIP: TURN temporary credentials lifetime")
+	pflag.Duration("voip.secret_ttl", 48*time.Hour, "VoIP: SIP secret (password) lifetime ; rotated once half of it has elapsed")
+	pflag.String("voip.srtp", "", "VoIP: SRTP policy (disabled|optional|mandatory)")
+	pflag.String("voip.srtp_keying", "", "VoIP: SRTP keying method(s) (sdes|dtls), in the order of preference")
+	pflag.String("voip.codecs", "", "VoIP: codec names, in the order of preference")
 }
 
 func (c *Config) validate() error {
@@ -136,11 +173,39 @@ func (c *Config) validate() error {
 	if u, err := url.Parse(c.Recaptcha.URL); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
 		return fmt.Errorf("config: recaptcha.url must be an absolute http(s) URL")
 	}
+	if err := c.Voip.validate(); err != nil {
+		return err
+	}
 	if c.Pubsub.URL == "" {
 		return errors.New("config: pubsub.url is required (use --pubsub.url, PUBSUB_URL, PUBSUB_URL_FILE or a pubsub.url systemd credential)")
 	}
 	if !strings.HasPrefix(c.Pubsub.URL, "amqp://") && !strings.HasPrefix(c.Pubsub.URL, "amqps://") {
 		return fmt.Errorf("config: pubsub.url must start with amqp:// or amqps://")
+	}
+	return nil
+}
+
+func (c *VoipConfig) validate() error {
+	switch strings.ToLower(c.SRTP) {
+	case "", "disabled", "optional", "mandatory":
+	default:
+		return fmt.Errorf("config: voip.srtp must be one of: disabled, optional, mandatory")
+	}
+	for _, keying := range c.SRTPKeying {
+		switch strings.ToLower(keying) {
+		case "sdes", "dtls":
+		default:
+			return fmt.Errorf("config: voip.srtp_keying must be one of: sdes, dtls")
+		}
+	}
+	if c.Expires < 0 {
+		return fmt.Errorf("config: voip.expires must not be negative")
+	}
+	if c.SecretTTL <= 0 {
+		return fmt.Errorf("config: voip.secret_ttl must be positive")
+	}
+	if len(c.TURN) > 0 && c.TURNSecret != "" && c.TURNTTL <= 0 {
+		return fmt.Errorf("config: voip.turn_ttl must be positive")
 	}
 	return nil
 }

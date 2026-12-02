@@ -24,6 +24,7 @@ type Device struct {
 	Addr net.Addr             // Remote (Client) IP address [FROM]
 	From []net.IP             // historical: addresses ever seen [FROM]
 	Push *v1.PUSHSubscription // OPTIONAL. PUSH subscription for async notifications
+	Voip *v1.PUSHSubscription // OPTIONAL. VoIP PUSH subscription for incoming calls
 }
 
 // List of Device(s). End-User session conformity
@@ -248,14 +249,17 @@ func SessionName(peer *Device) (name string) {
 	form.WriteString(info.Name) // App
 
 	if info.Version != "" {
-		form.WriteString("/" + info.Version) // Ver
+		form.WriteString("/")
+		form.WriteString(info.Version) // Ver
 	}
 
 	if info.OS != "" {
-		form.WriteString("; " + info.OS)
+		form.WriteString("; ")
+		form.WriteString(info.OS)
 
 		if info.OSVersion != "" {
-			form.WriteString(" " + info.OSVersion)
+			form.WriteString(" ")
+			form.WriteString(info.OSVersion)
 		}
 	}
 

@@ -16,6 +16,11 @@ type SessionStore interface {
 	RegisterDevice(RegisterDeviceRequest) error
 	UnregisterDevice(UnregisterDeviceRequest) error
 
+	// SetVoipSecret persists the [session.Voip] SIP credentials.
+	// Creates the session (device + contact) if not yet persisted (no [session.Id]),
+	// e.g. external (JWT) authorization ; binds the generated [session.Id].
+	SetVoipSecret(ctx context.Context, session *model.Authorization) error
+
 }
 
 type ListSessionRequest struct {
@@ -29,6 +34,7 @@ type ListSessionRequest struct {
 	DeviceId  string // [X-Webitel-Device] ; Sub.ID
 	ContactId *model.ContactId
 	PushToken *bool // filter sessions with/without push token
+	VoipToken *bool // filter sessions with/without VoIP push token
 	// Pagination
 	Page, Size int
 }
@@ -49,8 +55,10 @@ type RegisterDeviceRequest struct {
 	context.Context
 	// end-User (Contact) Authorization
 	*model.Authorization
-	// Device token subscription
-	Token *model.PushToken
+	// Device PUSH (notifications) subscription ; nil - keep current
+	Push *model.PushToken
+	// Device VoIP PUSH (incoming calls) subscription ; nil - keep current
+	Voip *model.PushToken
 	// List of end-User (Contact) identifiers
 	// of other users currently using the Device client.
 	//
@@ -71,7 +79,10 @@ type UnregisterDeviceRequest struct {
 	*model.Authorization
 	// Device (current) token subscription
 	// .. to prove that session.Device knows [PUSH] token to be unsubscribed
-	Token *model.PushToken
+	// nil - keep current
+	Push *model.PushToken
+	// Device (current) VoIP token subscription to be unsubscribed ; nil - keep current
+	Voip *model.PushToken
 	// List of end-User (Contact) identifiers
 	// of other users currently using the Device client.
 	//

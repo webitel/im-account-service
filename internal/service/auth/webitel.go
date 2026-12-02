@@ -68,7 +68,7 @@ func (x WebitelAuthentication) Authenticate(rpc *service.Context, hint bool) (ac
 		return bearer, ErrClientUnauthorized
 	}
 
-	const contactIssuer = "webitel"
+	const contactIssuer = model.WebitelIssuer
 	const contactProto = "webitel"
 
 	endUser := &model.Contact{
@@ -189,6 +189,7 @@ func (x WebitelAuthentication) Authenticate(rpc *service.Context, hint bool) (ac
 			Addr: rpc.Device.Addr,     // latest
 			From: session.Device.From, // storage
 			Push: session.Device.Push, // storage
+			Voip: session.Device.Voip, // storage
 		}
 	}
 

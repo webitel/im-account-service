@@ -28,6 +28,8 @@ func startAsSystemdUnit(t *testing.T, creds map[string]string) string {
 		"PUBSUB_URL", "PUBSUB_URL_FILE",
 		"SERVICE_CONN_KEY", "SERVICE_CONN_CLIENT_KEY",
 		"RECAPTCHA_URL", "RECAPTCHA_TIMEOUT",
+		"VOIP_PROXY", "VOIP_WS_URI", "VOIP_STUN", "VOIP_TURN",
+		"VOIP_TURN_SECRET", "VOIP_TURN_SECRET_FILE", "VOIP_SRTP",
 	} {
 		t.Setenv(env, "")
 		os.Unsetenv(env)
@@ -135,5 +137,67 @@ func TestLoadServerConfigRecaptchaFromEnv(t *testing.T) {
 	}
 	if cfg.Recaptcha.Timeout != 2*time.Second {
 		t.Errorf("recaptcha.timeout: got %v, want 2s", cfg.Recaptcha.Timeout)
+	}
+}
+
+func TestLoadServerConfigVoipFromEnv(t *testing.T) {
+	startAsSystemdUnit(t, map[string]string{
+		"postgres.dsn":     "postgres://db.example.com/im_test",
+		"pubsub.url":       "amqp://mq.example.com/",
+		"service.conn.key": "test-only-key",
+		"voip.turn_secret": "test-turn-secret",
+	})
+	t.Setenv("SERVICE_CONN_CA", "/etc/test/ca.crt")
+	t.Setenv("SERVICE_CONN_CERT", "/etc/test/service.crt")
+	t.Setenv("VOIP_PROXY", "sip:a.example.org:5061;transport=tls;lr,sip:b.example.org;transport=tcp;lr")
+	t.Setenv("VOIP_WS_URI", "wss://sip.example.org/ws")
+	t.Setenv("VOIP_TURN", "turn:turn.example.org:3478")
+	t.Setenv("VOIP_SRTP", "mandatory")
+	t.Setenv("VOIP_SRTP_KEYING", "sdes,dtls")
+	t.Setenv("VOIP_EXPIRES", "600")
+
+	cfg, err := config.LoadServerConfig()
+	if err != nil {
+		t.Fatalf("LoadServerConfig: %v", err)
+	}
+	voip := cfg.Voip
+	if len(voip.Proxy) != 2 || voip.Proxy[1] != "sip:b.example.org;transport=tcp;lr" {
+		t.Errorf("voip.proxy: got %q", voip.Proxy)
+	}
+	if voip.WsURI != "wss://sip.example.org/ws" {
+		t.Errorf("voip.ws_uri: got %q", voip.WsURI)
+	}
+	if voip.TURNSecret != "test-turn-secret" {
+		t.Errorf("voip.turn_secret: got %q, want from credential", voip.TURNSecret)
+	}
+	if voip.TURNTTL != 12*time.Hour {
+		t.Errorf("voip.turn_ttl: got %v, want 12h", voip.TURNTTL)
+	}
+	if voip.SecretTTL != 48*time.Hour {
+		t.Errorf("voip.secret_ttl: got %v, want 48h (default)", voip.SecretTTL)
+	}
+	if len(voip.SRTPKeying) != 2 || voip.SRTPKeying[0] != "sdes" {
+		t.Errorf("voip.srtp_keying: got %q", voip.SRTPKeying)
+	}
+	if voip.Expires != 600 {
+		t.Errorf("voip.expires: got %d", voip.Expires)
+	}
+	if len(voip.STUN) != 0 || len(voip.Codecs) != 0 {
+		t.Errorf("voip.stun / voip.codecs: got %q / %q, want empty", voip.STUN, voip.Codecs)
+	}
+}
+
+func TestLoadServerConfigVoipInvalidSRTP(t *testing.T) {
+	startAsSystemdUnit(t, map[string]string{
+		"postgres.dsn":     "postgres://db.example.com/im_test",
+		"pubsub.url":       "amqp://mq.example.com/",
+		"service.conn.key": "test-only-key",
+	})
+	t.Setenv("SERVICE_CONN_CA", "/etc/test/ca.crt")
+	t.Setenv("SERVICE_CONN_CERT", "/etc/test/service.crt")
+	t.Setenv("VOIP_SRTP", "always")
+
+	if _, err := config.LoadServerConfig(); err == nil {
+		t.Fatal("LoadServerConfig: want error for invalid voip.srtp")
 	}
 }

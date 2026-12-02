@@ -181,6 +181,7 @@ func AuthorizeSession(rpc *service.Context, session *model.Authorization) error 
 	}
 	device.Id = cmp.Or(device.Id, session.Device.Id)
 	device.Push = session.Device.Push
+	device.Voip = session.Device.Voip
 
 	// resolved
 	rpc.App = app

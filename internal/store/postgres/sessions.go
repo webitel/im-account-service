@@ -79,10 +79,11 @@ func (c *SessionStore) Search(req store.ListSessionRequest) (*model.SessionList,
 		a.dc, a.id
 	, a.name, a.app_id
 	, a.ip, a.user_agent
-	, a.device_id, a.push_token
+	, a.device_id, a.push_token, a.push_voip
 	, a.contact_id
 	, a.metadata
 	, a.created_at
+	, a.sip_secret, a.sip_expires_at
 	-----------------------------
 	, z.type, z.token, z.refresh, z.scope
 	, z.rotated_at, z.expires_at
@@ -155,6 +156,13 @@ func (c *SessionStore) Search(req store.ListSessionRequest) (*model.SessionList,
 		}
 		where = append(where, ("a.push_token " + cond))
 	}
+	if req.VoipToken != nil {
+		cond := "NOTNULL"
+		if !*req.VoipToken {
+			cond = "ISNULL"
+		}
+		where = append(where, ("a.push_voip " + cond))
+	}
 
 	// WHERE: APPLY
 	if len(where) > 0 {
@@ -200,30 +208,9 @@ func (c *SessionStore) Search(req store.ListSessionRequest) (*model.SessionList,
 			// device_id
 			func(row *model.Authorization) any { return &row.Device.Id },
 			// push_token
-			func(row *model.Authorization) any {
-				return pgtypex.ScanBytesFunc(func(src []byte) error {
-
-					if len(src) == 0 {
-						row.Device.Push = nil
-						return nil
-					}
-
-					data := row.Device.Push
-					row.Device.Push = nil
-					if data == nil {
-						data = &v1.PUSHSubscription{}
-					}
-
-					jsonbCodec := &protojsonCodec
-					err := jsonbCodec.Unmarshal(src, data)
-					if err != nil {
-						return err
-					}
-
-					row.Device.Push = data
-					return nil
-				})
-			},
+			func(row *model.Authorization) any { return scanPushSubscription(&row.Device.Push) },
+			// push_voip
+			func(row *model.Authorization) any { return scanPushSubscription(&row.Device.Voip) },
 			// contact_id
 			func(row *model.Authorization) any { return (**ContactId)(unsafe.Pointer(&row.Contact)) }, // { return &row.Contact }, // { return scanContactId(&row.Contact) },
 			// metadata
@@ -231,6 +218,10 @@ func (c *SessionStore) Search(req store.ListSessionRequest) (*model.SessionList,
 			// created_at
 			func(row *model.Authorization) any { return (*zeronull.Timestamptz)(&row.Date) },
 			// func(row *model.Authorization) any { dst := &row.Date; return pgtypex.ScanTimestamptz(&dst) },
+			// sip_secret
+			func(row *model.Authorization) any { return (*zeronull.Text)(&row.Voip.Secret) },
+			// sip_expires_at
+			func(row *model.Authorization) any { return (*zeronull.Timestamptz)(&row.Voip.ExpiresAt) },
 			// ------------------------------------------------------------------------------------ //
 			// grant.type
 			func(row *model.Authorization) any {
@@ -660,8 +651,17 @@ func (c *SessionStore) SearchV2(req store.ListSessionRequest) (*model.SessionLis
 // without [session.token] access grant and register device PUSH [req.Token] for it
 func (c *SessionStore) RegisterDevice(req store.RegisterDeviceRequest) error {
 
-	jsonbCodec := &protojsonCodec
-	jsonbToken, err := jsonbCodec.Marshal(req.Token)
+	if req.Push == nil && req.Voip == nil {
+		return errors.BadRequest(
+			errors.Message("device: PUSH subscription required"),
+		)
+	}
+
+	jsonbPush, err := pushSubscriptionValue(req.Push)
+	if err != nil {
+		return err
+	}
+	jsonbVoip, err := pushSubscriptionValue(req.Voip)
 	if err != nil {
 		return err
 	}
@@ -700,7 +700,8 @@ func (c *SessionStore) RegisterDevice(req store.RegisterDeviceRequest) error {
 		UPDATE im_account.session SET
 		  ip = coalesce(@ip, ip)   -- last address
 		, user_agent = @user_agent -- last descriptor
-		, push_token = @push_token -- register
+		, push_token = coalesce(@push_token::jsonb, push_token) -- register ; NULL - keep
+		, push_voip = coalesce(@push_voip::jsonb, push_voip) -- register ; NULL - keep
 		WHERE id = @id -- authorized by internal session.id
 		RETURNING id -- true
 	)
@@ -709,14 +710,14 @@ func (c *SessionStore) RegisterDevice(req store.RegisterDeviceRequest) error {
 		INSERT INTO im_account.session AS w
 		(
 			dc, ip, "name"
-		, app_id, device_id, user_agent, push_token
+		, app_id, device_id, user_agent, push_token, push_voip
 		, contact_id
 		-- , metadata
 		, created_at
 		)
 		SELECT
 			@dc, @ip, @name
-		, @app_id, @device_id, @user_agent, @push_token
+		, @app_id, @device_id, @user_agent, @push_token, @push_voip
 		, @contact_id
 		-- , @metadata
 		, @created_at
@@ -741,7 +742,8 @@ func (c *SessionStore) RegisterDevice(req store.RegisterDeviceRequest) error {
 		// "metadata":   metadata, // json.Marshal
 		"created_at": pgtypex.TimestamptzValue(&session.Date),
 
-		"push_token": json.RawMessage(jsonbToken), // protojson.Marshal
+		"push_token": jsonbPush, // protojson.Marshal ; NULL - keep
+		"push_voip":  jsonbVoip,  // protojson.Marshal ; NULL - keep
 		// "other_uids": ((pgtype.FlatArray[*ContactId])(req.OtherUids)),
 	}
 
@@ -781,7 +783,12 @@ func (c *SessionStore) RegisterDevice(req store.RegisterDeviceRequest) error {
 	// }
 
 	// Apply changes ..
-	session.Device.Push = req.Token
+	if req.Push != nil {
+		session.Device.Push = req.Push
+	}
+	if req.Voip != nil {
+		session.Device.Voip = req.Voip
+	}
 
 	// [ OK ]
 	return nil
@@ -802,37 +809,54 @@ func (c *SessionStore) UnregisterDevice(req store.UnregisterDeviceRequest) error
 		return nil
 	}
 
-	jsonbCodec := &protojsonCodec
-	jsonbToken, err := jsonbCodec.Marshal(req.Token)
+	if req.Push == nil && req.Voip == nil {
+		return errors.BadRequest(
+			errors.Message("device: PUSH subscription required"),
+		)
+	}
+
+	jsonbPush, err := pushSubscriptionValue(req.Push)
+	if err != nil {
+		return err
+	}
+	jsonbVoip, err := pushSubscriptionValue(req.Voip)
 	if err != nil {
 		return err
 	}
 
+	// Each given (NOT NULL) subscription MUST match the current registration ;
+	// unregistered (NULL) one is OK (idempotent). Not given (NULL) - keep current.
 	query, args := `
 	WITH auth AS
 	(
-		SELECT push_token
+		SELECT
+		  ( @push_token::jsonb ISNULL OR NULLIF(push_token, @push_token::jsonb) ISNULL )
+		  AND
+		  ( @push_voip::jsonb ISNULL OR NULLIF(push_voip, @push_voip::jsonb) ISNULL )
+		  AS ok
 		FROM im_account.session
 		WHERE id = @session_id
 	)
 	, done AS
 	(
-		UPDATE im_account.session
-		SET push_token = NULL
-		WHERE id = @session_id AND push_token = @push_token
+		UPDATE im_account.session SET
+		  push_token = CASE WHEN @push_token::jsonb NOTNULL THEN NULL ELSE push_token END
+		, push_voip = CASE WHEN @push_voip::jsonb NOTNULL THEN NULL ELSE push_voip END
+		WHERE id = @session_id AND (SELECT ok FROM auth)
 		-- RETURNING true
 	)
-	SELECT 
-	  (SELECT NULLIF(push_token, @push_token) ISNULL FROM auth)
+	SELECT
+	  (SELECT ok FROM auth)
 	-- , (SELECT count(*) FROM done)
 	`, pgx.NamedArgs{
-		"session_id": sessionId,                   // UUID
-		"push_token": json.RawMessage(jsonbToken), // protojson.Marshal
+		"session_id": sessionId,  // UUID
+		"push_token": jsonbPush, // protojson.Marshal ; NULL - keep
+		"push_voip":  jsonbVoip,  // protojson.Marshal ; NULL - keep
 	}
 
 	// PERFORM
 	var (
-		ok bool
+		ok pgtype.Bool // NULL - session not found
 		// rows int64
 	)
 
@@ -848,7 +872,7 @@ func (c *SessionStore) UnregisterDevice(req store.UnregisterDeviceRequest) error
 
 	// defer rows.Close()
 
-	if !ok {
+	if !ok.Bool {
 		// NOT Affected !
 		return errors.BadRequest(
 			errors.Message("device: invalid PUSH token"),
@@ -860,4 +884,125 @@ func (c *SessionStore) UnregisterDevice(req store.UnregisterDeviceRequest) error
 
 	// [ OK ]
 	return nil
+}
+
+// SetVoipSecret persists the [session.Voip] SIP credentials.
+// Creates the session (device + contact) if not yet persisted.
+func (c *SessionStore) SetVoipSecret(ctx context.Context, session *model.Authorization) error {
+
+	if session == nil || session.Device.Id == "" || session.Contact == nil {
+		return errors.BadRequest(
+			errors.Message("session: device and contact required"),
+		)
+	}
+
+	query, args := `
+	WITH updated AS
+	(
+		UPDATE im_account.session SET
+		  sip_secret = @sip_secret
+		, sip_expires_at = @sip_expires_at
+		WHERE id = @id -- authorized by internal session.id
+		RETURNING id
+	)
+	, created AS
+	(
+		INSERT INTO im_account.session AS w
+		(
+			dc, ip, "name"
+		, app_id, device_id, user_agent
+		, contact_id
+		, created_at
+		, sip_secret, sip_expires_at
+		)
+		SELECT
+			@dc, @ip, @name
+		, @app_id, @device_id, @user_agent
+		, @contact_id
+		, @created_at
+		, @sip_secret, @sip_expires_at
+		WHERE @id ISNULL
+		ON CONFLICT (device_id, ((contact_id).id))
+		DO UPDATE SET -- same ( device + contact ) ; concurrent init
+		  sip_secret = EXCLUDED.sip_secret
+		, sip_expires_at = EXCLUDED.sip_expires_at
+		RETURNING id
+	)
+	SELECT coalesce((SELECT id FROM updated), (SELECT id FROM created))
+	`, pgx.NamedArgs{
+		"dc":         session.Dc,
+		"id":         zeronull.Text(session.Id), // UUID ; NULL
+		"ip":         pgtypex.NetIPValue(session.IP),
+		"name":       model.Coalesce(session.Name, model.SessionName(&session.Device)),
+		"app_id":     zeronull.Text(session.AppId), // UUID ; NULL
+		"device_id":  session.Device.Id,
+		"user_agent": session.Device.App.String,
+		"contact_id": (*ContactId)(session.Contact),
+		"created_at": pgtypex.TimestamptzValue(&session.Date),
+
+		"sip_secret":     session.Voip.Secret,
+		"sip_expires_at": session.Voip.ExpiresAt,
+	}
+
+	var id pgtype.Text
+	err := c.dbo.Client().QueryRow(
+		ctx, query, args,
+	).Scan(&id)
+
+	if err != nil {
+		return err
+	}
+
+	if !id.Valid {
+		// [id] given, but NOT found
+		return errors.NotFound(
+			errors.Message("session: not found"),
+		)
+	}
+
+	// CREATED ; bind generated id
+	session.Id = id.String
+
+	// [ OK ]
+	return nil
+}
+
+// pushSubscriptionValue encodes PUSH subscription as a jsonb query argument.
+// nil - NULL
+func pushSubscriptionValue(sub *v1.PUSHSubscription) (any, error) {
+	if sub == nil {
+		return nil, nil // NULL
+	}
+	jsonbCodec := &protojsonCodec
+	data, err := jsonbCodec.Marshal(sub)
+	if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(data), nil
+}
+
+// scanPushSubscription decodes jsonb PUSH subscription column into [dst].
+func scanPushSubscription(dst **v1.PUSHSubscription) any {
+	return pgtypex.ScanBytesFunc(func(src []byte) error {
+
+		if len(src) == 0 {
+			*dst = nil
+			return nil
+		}
+
+		data := *dst
+		*dst = nil
+		if data == nil {
+			data = &v1.PUSHSubscription{}
+		}
+
+		jsonbCodec := &protojsonCodec
+		err := jsonbCodec.Unmarshal(src, data)
+		if err != nil {
+			return err
+		}
+
+		*dst = data
+		return nil
+	})
 }

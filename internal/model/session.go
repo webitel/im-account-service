@@ -29,6 +29,8 @@ type Authorization struct {
 	Current bool
 	// Grant an [access_token] for this session Authorization
 	Grant *AccessToken
+	// SIP (calls) credentials of the session (device) ; see VoipSecret.
+	Voip VoipSecret
 }
 
 type SessionList = Dataset[Authorization]
@@ -51,3 +53,11 @@ type SessionList = Dataset[Authorization]
 // }
 
 // type SessionList = Dataset[Session]
+
+// GetGrant returns the session [access_token] grant ; nil-safe.
+func (e *Authorization) GetGrant() *AccessToken {
+	if e == nil {
+		return nil
+	}
+	return e.Grant
+}

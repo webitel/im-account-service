@@ -18,6 +18,7 @@ import (
 	"github.com/webitel/im-account-service/internal/client/contacts"
 	"github.com/webitel/im-account-service/internal/client/recaptcha"
 	webitel "github.com/webitel/im-account-service/internal/client/webitel/auth"
+	"github.com/webitel/im-account-service/internal/model"
 	c1pb "github.com/webitel/im-account-service/proto/gen/im/service/contact/v1"
 )
 
@@ -38,6 +39,9 @@ var Module = fx.Module(
 				URL:     cfg.Recaptcha.URL,
 				Timeout: cfg.Recaptcha.Timeout,
 			})
+		},
+		func(cfg *config.Config) model.VoipSettings {
+			return voipSettingsFromConfig(&cfg.Voip)
 		},
 		New,
 	),

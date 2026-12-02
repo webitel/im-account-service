@@ -5,6 +5,7 @@ import (
 	"context"
 	"log/slog"
 	"net"
+	"strings"
 
 	"github.com/google/uuid"
 	// v1 "github.com/webitel/im-account-service/gen/auth/v1"
@@ -67,6 +68,11 @@ func (api *AccountService) Token(ctx context.Context, req *v1.TokenRequest) (*v1
 			// }, nil
 			session := rpc.Session
 			contact := rpc.Contact
+			// VoIP / SIP account ; "voip" scope granted
+			voip, err := api.Service.GetVoipAccount(rpc)
+			if err != nil {
+				return nil, err
+			}
 			return &v1.Authorization{
 				Dc:    session.Dc,
 				Id:    session.Id,
@@ -90,6 +96,7 @@ func (api *AccountService) Token(ctx context.Context, req *v1.TokenRequest) (*v1
 						String_:   session.Device.App.String,
 					},
 					Push: session.Device.Push, // session.Device.Push.GetToken() != nil,
+					Voip: session.Device.Voip,
 				},
 				Contact: &v1.Contact{
 					Dc:                  contact.Dc,
@@ -128,6 +135,7 @@ func (api *AccountService) Token(ctx context.Context, req *v1.TokenRequest) (*v1
 					State:        req.GetState(),
 				},
 				Current: true,
+				Voip:    voip,
 			}, nil
 		}
 	// case *v1.TokenRequest_Code:
@@ -203,7 +211,7 @@ func (api *AccountService) Logout(ctx context.Context, req *v1.LogoutRequest) (*
 	}
 
 	session := rpc.Session
-	if session != nil && session.Id != "" && session.Device.Push.GetToken() != nil {
+	if session != nil && session.Id != "" && (session.Device.Push.GetToken() != nil || session.Device.Voip.GetToken() != nil) {
 		_ = api.Service.PublishUpdate(
 			&service.UpdateDeviceLogout{
 				Authorization: authorizationFormProtoV1(session),
@@ -244,8 +252,21 @@ func (api *AccountService) Inspect(ctx context.Context, req *v1.InspectRequest) 
 
 	rpc.Debug("Inspect Authorization")
 
+	// VoIP / SIP account ; external Contact session ([access_token] with "voip" scope, or App JWT)
+	// [NOTE]: MAY persist the (JWT) session ; so goes first, to encode its [id]
+	voip, err := api.Service.GetVoipAccount(rpc)
+	if err != nil {
+		return nil, err
+	}
+
 	// encode: v1
-	return currentAuthorizationProtoV1(rpc)
+	authN, err := currentAuthorizationProtoV1(rpc)
+	if err != nil {
+		return nil, err
+	}
+	authN.Voip = voip
+
+	return authN, nil
 	// return api.UnimplementedAccountServer.Inspect(ctx, req)
 }
 
@@ -253,21 +274,32 @@ func (api *AccountService) Inspect(ctx context.Context, req *v1.InspectRequest) 
 func (api *AccountService) RegisterDevice(ctx context.Context, req *v1.RegisterDeviceRequest) (*v1.RegisterDeviceResponse, error) {
 
 	// region: Request Validation
-	var ok bool
-	switch regtoken := req.GetPush().GetToken().(type) {
-	case *v1.PUSHSubscription_Fcm:
-		ok = (regtoken.Fcm != "")
-	case *v1.PUSHSubscription_Apn:
-		ok = (regtoken.Apn != "")
-	case *v1.PUSHSubscription_Web:
-		ok = (regtoken.Web.GetEndpoint() != "")
-	}
-
-	if !ok { // if req.GetPush().GetToken() == nil {
+	// [push] and [voip] subscriptions are independent ; at least one REQUIRED
+	if req.GetPush() == nil && req.GetVoip() == nil {
 		return nil, errors.BadRequest(
 			errors.Status("TOKEN_REQUIRED"),
 			errors.Message("register: PUSH.(token) required"),
 		)
+	}
+	if req.GetPush() != nil && !isValidPushToken(req.GetPush()) {
+		return nil, errors.BadRequest(
+			errors.Status("TOKEN_REQUIRED"),
+			errors.Message("register: PUSH.(token) required"),
+		)
+	}
+	if voip := req.GetVoip(); voip != nil {
+		if !isValidPushToken(voip) {
+			return nil, errors.BadRequest(
+				errors.Status("TOKEN_REQUIRED"),
+				errors.Message("register: VoIP.(token) required"),
+			)
+		}
+		if voip.GetWeb() != nil {
+			return nil, errors.BadRequest(
+				errors.Status("VOIP_TOKEN_INVALID"),
+				errors.Message("register: VoIP.(web) PUSH not supported"),
+			)
+		}
 	}
 	// endregion: Request Validation
 
@@ -310,32 +342,24 @@ func (api *AccountService) RegisterDevice(ctx context.Context, req *v1.RegisterD
 		pushClient = app.Proto().GetService().GetPushService()
 	} // else { .. Webitel end-User authorization .. }
 
-	switch req.Push.Token.(type) {
-	case *v1.PUSHSubscription_Fcm:
-		{
-			if pushClient.GetFcm() == nil {
-				// no client configuration == no support
-				return nil, errors.BadRequest(
-					errors.Status("NO_FCMS_SERVICE"),
-					errors.Message("register: no [app.service.push.FCMs] client configuration"),
-				)
-			}
+	if err = checkPushServiceClient(pushClient, req.GetPush()); err != nil {
+		return nil, err
+	}
+
+	if req.GetVoip() != nil {
+		// Calls are supported ONLY for the external Contacts:
+		// session [access_token] grant or external (App) JWT authorization.
+		// Webitel users have their own SIP settings ; no SIP account here.
+		if rpc.Session == nil || rpc.Session.Contact == nil ||
+			strings.EqualFold(rpc.Session.Contact.Iss, model.WebitelIssuer) {
+			return nil, errors.BadRequest(
+				errors.Status("VOIP_NOT_SUPPORTED"),
+				errors.Message("register: VoIP PUSH not supported for this authorization"),
+			)
 		}
-	case *v1.PUSHSubscription_Apn:
-		{
-			if pushClient.GetApn() == nil {
-				// no client configuration == no support
-				return nil, errors.BadRequest(
-					errors.Status("NO_APNS_SERVICE"),
-					errors.Message("register: no [app.service.push.APNs] client configuration"),
-				)
-			}
+		if err = checkPushServiceClient(pushClient, req.GetVoip()); err != nil {
+			return nil, err
 		}
-	case *v1.PUSHSubscription_Web:
-		{
-			// TODO
-		}
-	default:
 	}
 
 	// // PERFORM: register for current session
@@ -354,7 +378,8 @@ func (api *AccountService) RegisterDevice(ctx context.Context, req *v1.RegisterD
 	// _ = api.Service.DelCache(rpc.Session)
 
 	_, err = api.Service.RegisterDevice(store.RegisterDeviceRequest{
-		Token:         req.Push,
+		Push:          req.GetPush(),
+		Voip:          req.GetVoip(),
 		Context:       rpc.Context,
 		Authorization: rpc.Session,
 		OtherUids:     nil,
@@ -378,18 +403,16 @@ func (api *AccountService) RegisterDevice(ctx context.Context, req *v1.RegisterD
 func (api *AccountService) UnregisterDevice(ctx context.Context, req *v1.UnregisterDeviceRequest) (*v1.UnregisterDeviceResponse, error) {
 
 	// region: Request Validation
-	var ok bool
-	// REQUIRE: current PUSH token to deregister
-	switch regtoken := req.GetPush().GetToken().(type) {
-	case *v1.PUSHSubscription_Fcm:
-		ok = (regtoken.Fcm != "")
-	case *v1.PUSHSubscription_Apn:
-		ok = (regtoken.Apn != "")
-	case *v1.PUSHSubscription_Web:
-		ok = (regtoken.Web.GetEndpoint() != "")
+	// REQUIRE: current PUSH and/or VoIP token(s) to deregister
+	ok := (req.GetPush() != nil || req.GetVoip() != nil)
+	if req.GetPush() != nil && !isValidPushToken(req.GetPush()) {
+		ok = false
+	}
+	if req.GetVoip() != nil && !isValidPushToken(req.GetVoip()) {
+		ok = false
 	}
 
-	if !ok { // if req.GetPush().GetToken() == nil {
+	if !ok {
 		return nil, errors.BadRequest(
 			errors.Message("unregister: PUSH token required"),
 		)
@@ -467,10 +490,16 @@ func (api *AccountService) UnregisterDevice(ctx context.Context, req *v1.Unregis
 	// }
 
 	// Client (Device) need to know its latest token registration !
-	if !proto.Equal(req.Push, rpc.Session.Device.Push) {
+	if req.GetPush() != nil && !proto.Equal(req.GetPush(), rpc.Session.Device.Push) {
 		return nil, errors.BadRequest(
 			errors.Status("BAD_TOKEN"),
 			errors.Message("unregister: invalid PUSH token"),
+		)
+	}
+	if req.GetVoip() != nil && !proto.Equal(req.GetVoip(), rpc.Session.Device.Voip) {
+		return nil, errors.BadRequest(
+			errors.Status("BAD_TOKEN"),
+			errors.Message("unregister: invalid VoIP token"),
 		)
 	}
 
@@ -478,7 +507,8 @@ func (api *AccountService) UnregisterDevice(ctx context.Context, req *v1.Unregis
 	// _ = api.Service.DelCache(rpc.Session)
 
 	_, err = api.Service.UnregisterDevice(store.UnregisterDeviceRequest{
-		Token:         req.Push,
+		Push:          req.GetPush(),
+		Voip:          req.GetVoip(),
 		Context:       rpc.Context,
 		OtherUids:     nil,
 		Authorization: rpc.Session,
@@ -541,6 +571,10 @@ func (api *AccountService) GetAuthorizations(ctx context.Context, req *v1.GetAut
 	if input := req.GetPush(); input != nil {
 		value := input.Value
 		lookup.PushToken = &value
+	}
+	if input := req.GetVoip(); input != nil {
+		value := input.Value
+		lookup.VoipToken = &value
 	}
 
 	if req.GetContact().GetInput() != nil {
@@ -625,6 +659,7 @@ func currentAuthorizationProtoV1(rpc *service.Context) (*v1.Authorization, error
 			Id:   device.Id,
 			Ip:   netIPstring(device.IP()),
 			Push: device.Push,
+			Voip: device.Voip,
 		}
 
 		if agent := &device.App; agent.String != "" {
@@ -664,6 +699,7 @@ func currentAuthorizationProtoV1(rpc *service.Context) (*v1.Authorization, error
 			Id:   cmp.Or(device.Id, authN.Device.GetId()),
 			Ip:   netIPstring(device.IP()),
 			Push: cmp.Or(device.Push, authN.Device.GetPush()),
+			Voip: cmp.Or(device.Voip, authN.Device.GetVoip()),
 		}
 
 		if agent := &device.App; agent.String != "" {
@@ -751,6 +787,7 @@ func authorizationFormProtoV1(src *model.Authorization) *v1.Authorization {
 		Id:   device.Id,
 		Ip:   netIPstring(device.IP()),
 		Push: device.Push,
+		Voip: device.Voip,
 	}
 
 	if agent := &device.App; agent.String != "" {
@@ -1200,3 +1237,42 @@ func (api *AccountService) GrantTokenForUserIdentity(ctx context.Context, req *v
 // 	// Authenticated credentials, e.g.: Token, JWT
 // 	Creds any
 // }
+
+// isValidPushToken reports whether PUSH subscription has non-empty token.
+func isValidPushToken(sub *v1.PUSHSubscription) bool {
+	switch regtoken := sub.GetToken().(type) {
+	case *v1.PUSHSubscription_Fcm:
+		return (regtoken.Fcm != "")
+	case *v1.PUSHSubscription_Apn:
+		return (regtoken.Apn != "")
+	case *v1.PUSHSubscription_Web:
+		return (regtoken.Web.GetEndpoint() != "")
+	}
+	return false
+}
+
+// checkPushServiceClient ensures the Application has PUSH service client
+// configured to deliver to the [sub] token kind. nil [sub] - no check.
+func checkPushServiceClient(pushClient *adminpb.PUSHServiceClient, sub *v1.PUSHSubscription) error {
+	switch sub.GetToken().(type) {
+	case *v1.PUSHSubscription_Fcm:
+		if pushClient.GetFcm() == nil {
+			// no client configuration == no support
+			return errors.BadRequest(
+				errors.Status("NO_FCMS_SERVICE"),
+				errors.Message("register: no [app.service.push.FCMs] client configuration"),
+			)
+		}
+	case *v1.PUSHSubscription_Apn:
+		if pushClient.GetApn() == nil {
+			// no client configuration == no support
+			return errors.BadRequest(
+				errors.Status("NO_APNS_SERVICE"),
+				errors.Message("register: no [app.service.push.APNs] client configuration"),
+			)
+		}
+	case *v1.PUSHSubscription_Web:
+		// TODO
+	}
+	return nil
+}

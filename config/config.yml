@@ -40,3 +40,22 @@ profiler:
 # recaptcha:
 #   url: "https://www.google.com/recaptcha/api/siteverify"
 #   timeout: "5s"
+
+# # VoIP / SIP calls ; base settings for the external Contacts (VoipAccount).
+# # Used unless Application.service.voip is set (then it replaces these as a whole).
+# # Disabled, unless proxy or ws_uri is set. Env: VOIP_* ; lists are comma-separated.
+# voip:
+#   proxy:                        # SIP outbound proxy URI(s) ; native (pjsip) clients
+#     - "sip:sip.example.org:5061;transport=tls;lr"
+#   registrar: ""                 # if differs from the proxy
+#   expires: 600                  # registration expiration (seconds) requested by the client
+#   ws_uri: ""                    # wss:// SIP over WebSocket ; WebRTC clients only
+#   video: false
+#   stun: ["stun:stun.example.org:3478"]
+#   turn: ["turn:turn.example.org:3478?transport=udp", "turns:turn.example.org:5349?transport=tcp"]
+#   turn_secret: "cred:voip.turn_secret" # TURN REST API shared secret (coturn: static-auth-secret)
+#   turn_ttl: "12h"               # temporary TURN credentials lifetime
+#   secret_ttl: "48h"             # SIP secret (password) lifetime ; rotated once half of it has elapsed
+#   srtp: "mandatory"             # disabled | optional | mandatory
+#   srtp_keying: ["sdes"]         # sdes | dtls
+#   codecs: ["opus", "G722", "PCMA", "PCMU"]

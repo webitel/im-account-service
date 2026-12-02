@@ -15,6 +15,8 @@ type Manager struct {
 	opts Options
 	cache *cache.LRU
 	updates UpdatesManager
+	// dc => business (domain) name ; SIP realm
+	domains sync.Map
 }
 
 // Domain Options
