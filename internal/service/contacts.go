@@ -278,7 +278,7 @@ func contactFromProtoV1(src *impb.Contact, dst *model.Contact) bool {
 
 		Type:     src.Type,
 		Name:     src.Name,
-		ChatName: src.ChatDisplayName,
+		ChatName: src.GetChatDisplayName(),
 		Username: src.Username,
 
 		Metadata: nil, // below
