@@ -94,6 +94,12 @@ type Contact struct {
 	// REQUIRED. End-User's full name in displayable form including all name parts,
 	// possibly including titles and suffixes, ordered according to the End-User's locale and preferences.
 	Name string
+	// Name shown to external clients in a chat, instead of [Name].
+	// Owned by Webitel (wbt_user.chat_name, Auth.UserInfo field 9): taken from the
+	// token on every authentication and persisted within the contact card
+	// (contacts service: chat_display_name). [Name] stays the real name,
+	// shown to internal (Webitel) users.
+	ChatName string
 	// Preferred Username
 	Username string
 	// Given name(s) or first name(s) of the End-User.

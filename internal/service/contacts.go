@@ -133,6 +133,8 @@ func (c *Manager) AddContact(ctx context.Context, set *model.Contact) error {
 			Type:     cmp.Or(set.Type, set.Iss),
 			Name:     set.Name,
 			Username: cmp.Or(set.Username, set.Name),
+			// Shown to external contacts instead of [Name] ; empty if unset
+			ChatDisplayName: set.ChatName,
 
 			Metadata: contactMdFormProtoV1(set),
 		},
@@ -219,6 +221,11 @@ func (c *Manager) AddContact(ctx context.Context, set *model.Contact) error {
 		)
 	}
 
+	// [ChatName] is sourced from the token on every authentication ;
+	// keep it when the contacts service did not echo it back
+	// (e.g. contacts service not yet upgraded to store chat_display_name)
+	res.ChatName = cmp.Or(res.ChatName, set.ChatName)
+
 	// refresh from persistent source
 	(*set) = res
 	return nil
@@ -239,9 +246,10 @@ func contactFormProtoV1(src *model.Contact) (dst *impb.Contact) {
 		IssId:   src.Iss,
 		Subject: src.Sub,
 
-		Type:     src.Type,
-		Name:     src.Name,
-		Username: src.Username,
+		Type:            src.Type,
+		Name:            src.Name,
+		Username:        src.Username,
+		ChatDisplayName: src.ChatName,
 
 		Metadata: contactMdFormProtoV1(src),
 
@@ -270,6 +278,7 @@ func contactFromProtoV1(src *impb.Contact, dst *model.Contact) bool {
 
 		Type:     src.Type,
 		Name:     src.Name,
+		ChatName: src.GetChatDisplayName(),
 		Username: src.Username,
 
 		Metadata: nil, // below
