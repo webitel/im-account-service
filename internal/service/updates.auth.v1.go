@@ -10,4 +10,5 @@ type (
   UpdateDeviceRegister = updates.UpdateDeviceRegister
   UpdateDeviceUnregister = updates.UpdateDeviceUnregister
   UpdateDeviceLogout = updates.UpdateDeviceLogout
+  UpdateContactLinked = updates.UpdateContactLinked
 )

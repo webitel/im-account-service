@@ -199,6 +199,14 @@ func (c *Manager) onClusterUpdate(recv *message.Message) (_ error) {
 				c.cache.Del(session)
 			}
 		}
+	case *v1.UpdateContactLinked:
+		{
+			// guest (source) session revoked on the publisher node ; drop local cache
+			session, _ := c.cache.Get(_SessionId(args.GetSource().GetId())).(*model.Authorization)
+			if session != nil {
+				c.cache.Del(session)
+			}
+		}
 	case *v1.UpdateDeviceRegister:
 		// TODO:
 	case *v1.UpdateDeviceUnregister:

@@ -12,6 +12,7 @@ type (
 	UpdateDeviceRegister v1.UpdateDeviceRegister
 	UpdateDeviceUnregister v1.UpdateDeviceUnregister
 	UpdateDeviceLogout v1.UpdateDeviceLogout
+	UpdateContactLinked v1.UpdateContactLinked
 )
 
 var _ Update = (*UpdateDeviceRegister)(nil)
@@ -76,5 +77,24 @@ func (e *UpdateDeviceLogout) Proto() *v1.UpdateDeviceLogout {
 }
 
 func (e *UpdateDeviceLogout) ProtoReflect() protoreflect.Message {
+	return e.Proto().ProtoReflect()
+}
+var _ Update = (*UpdateContactLinked)(nil)
+
+func (e *UpdateContactLinked) isUpdate() {}
+
+// Topic: updates.contact.linked.<dc> ; dc of the guest (source) Authorization
+func (e *UpdateContactLinked) Topic(_ string) string {
+	return fmt.Sprintf("updates.contact.linked.%d", e.Proto().GetSource().GetDc())
+}
+
+func (e *UpdateContactLinked) Proto() *v1.UpdateContactLinked {
+	if e != nil {
+		return (*v1.UpdateContactLinked)(e)
+	}
+	return nil
+}
+
+func (e *UpdateContactLinked) ProtoReflect() protoreflect.Message {
 	return e.Proto().ProtoReflect()
 }

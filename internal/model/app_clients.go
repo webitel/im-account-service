@@ -271,6 +271,50 @@ func (c AppClients) JWTAuthentication() *JWTAuthentication {
 	return c.jwt
 }
 
+// IdentityLink returns the anonymous (guest) to authenticated (JWT) Contact
+// linking scheme of the Application, or nil when it is not configured or disabled.
+func (c AppClients) IdentityLink() *IdentityLink {
+	if c.app == nil {
+		return nil
+	}
+	opts := c.app.opts.GetClients().GetIdentityLink()
+	if !opts.GetEnabled() {
+		// No configuration | Disabled !
+		return nil
+	}
+	return &IdentityLink{
+		app:     c.app,
+		issuers: slices.Clone(opts.GetIssuers()),
+	}
+}
+
+// IdentityLink scheme of the Application (Client) configuration
+type IdentityLink struct {
+	app     *Application
+	issuers []string // guest (source) issuers allowed ; empty - any of app.clients.iDp
+}
+
+// AllowIssuer reports whether a guest (source) Contact of the given [iss]
+// issuer may be linked to an authenticated Contact via this Application.
+//
+// Empty [issuers] configuration allows any issuer of the Application iDp list.
+// Reserved (system) issuers, e.g. "webitel" or "bot", are never allowed.
+func (c *IdentityLink) AllowIssuer(iss string) bool {
+	if c == nil || iss == "" {
+		return false
+	}
+	if isValidIssuer(iss) != nil {
+		// reserved (system) or invalid issuer
+		return false
+	}
+	if len(c.issuers) > 0 {
+		return slices.Contains(c.issuers, iss)
+	}
+	// default: any trusted iDp issuer
+	_, ok := c.app.opts.GetClients().GetIDp()[iss]
+	return ok
+}
+
 // JWTAuthentication scheme of the Application (Client) configuration
 type JWTAuthentication struct {
 	app *Application

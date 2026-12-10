@@ -270,6 +270,39 @@ func (api *AccountService) Inspect(ctx context.Context, req *v1.InspectRequest) 
 	// return api.UnimplementedAccountServer.Inspect(ctx, req)
 }
 
+// Link anonymous (guest) identity to the authenticated (JWT) Contact
+func (api *AccountService) LinkIdentity(ctx context.Context, req *v1.LinkIdentityRequest) (*v1.LinkIdentityResponse, error) {
+
+	// region: Authentication
+	// Target: customer JWT, verified by the App JWKs ; NO (internal) session token accepted
+	rpc, err := api.Service.GetContext(
+		// RPC Operation Context
+		ctx,
+		// [X-Webitel-Device] REQUIRED
+		auth.DeviceAuthentication{
+			Require: true,
+		},
+		// [X-Webitel-Client] REQUIRED
+		auth.ClientAuthentication{
+			Require: true,
+		},
+		// [X-Webitel-Access] REQUIRED ; JWT
+		service.Authenticate{
+			Require: true,
+			Schemes: []service.AuthenticationScheme{
+				auth.JWTokenAuthentication{},
+			},
+		},
+	)
+
+	if err = cmp.Or(err, rpc.Error); err != nil {
+		return nil, err
+	}
+	// endregion: Authentication
+
+	return api.linkIdentity(rpc, req)
+}
+
 // Register device to receive PUSH notifications
 func (api *AccountService) RegisterDevice(ctx context.Context, req *v1.RegisterDeviceRequest) (*v1.RegisterDeviceResponse, error) {
 
@@ -721,42 +754,51 @@ func currentAuthorizationProtoV1(rpc *service.Context) (*v1.Authorization, error
 
 	// current (latest) contact info
 	if contact := rpc.Contact; contact != nil {
-		var metadata *structpb.Struct
-		if len(contact.Metadata) > 0 {
-			metadata, _ = structpb.NewStruct(contact.Metadata)
-		}
-		authN.Contact = &v1.Contact{
-			Dc:                  contact.Dc,
-			Id:                  contact.Id,
-			Iss:                 contact.Iss,
-			Sub:                 contact.Sub,
-			App:                 contact.App,
-			Type:                contact.Type,
-			Name:                contact.Name,
-			ChatName:            contact.ChatName,
-			GivenName:           contact.GivenName,
-			MiddleName:          contact.MiddleName,
-			FamilyName:          contact.FamilyName,
-			Username:            contact.Username,
-			Birthdate:           contact.Birthdate,
-			Zoneinfo:            contact.Zoneinfo,
-			Profile:             contact.Profile,
-			Picture:             contact.Picture,
-			Gender:              contact.Gender,
-			Locale:              contact.Locale,
-			Email:               contact.Email,
-			EmailVerified:       contact.EmailVerified,
-			PhoneNumber:         contact.PhoneNumber,
-			PhoneNumberVerified: contact.PhoneNumberVerified,
-			Metadata:            metadata,
-			CreatedAt:           model.Timestamp.Time(contact.CreatedAt),
-			UpdatedAt:           0,
-			DeletedAt:           0,
-		}
+		authN.Contact = contactProtoV1(contact)
 	}
 
 	return authN, nil
 }
+
+// contactProtoV1 encodes the Contact profile ; full (latest) info
+func contactProtoV1(contact *model.Contact) *v1.Contact {
+	if contact == nil {
+		return nil
+	}
+	var metadata *structpb.Struct
+	if len(contact.Metadata) > 0 {
+		metadata, _ = structpb.NewStruct(contact.Metadata)
+	}
+	return &v1.Contact{
+		Dc:                  contact.Dc,
+		Id:                  contact.Id,
+		Iss:                 contact.Iss,
+		Sub:                 contact.Sub,
+		App:                 contact.App,
+		Type:                contact.Type,
+		Name:                contact.Name,
+		ChatName:            contact.ChatName,
+		GivenName:           contact.GivenName,
+		MiddleName:          contact.MiddleName,
+		FamilyName:          contact.FamilyName,
+		Username:            contact.Username,
+		Birthdate:           contact.Birthdate,
+		Zoneinfo:            contact.Zoneinfo,
+		Profile:             contact.Profile,
+		Picture:             contact.Picture,
+		Gender:              contact.Gender,
+		Locale:              contact.Locale,
+		Email:               contact.Email,
+		EmailVerified:       contact.EmailVerified,
+		PhoneNumber:         contact.PhoneNumber,
+		PhoneNumberVerified: contact.PhoneNumberVerified,
+		Metadata:            metadata,
+		CreatedAt:           model.Timestamp.Time(contact.CreatedAt),
+		UpdatedAt:           0,
+		DeletedAt:           0,
+	}
+}
+
 
 func authorizationFormProtoV1(src *model.Authorization) *v1.Authorization {
 
