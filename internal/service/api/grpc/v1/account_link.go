@@ -111,10 +111,15 @@ func (api *AccountService) linkGuestIdentity(rpc *service.Context, req *authpb.L
 		"session.id", session.Id,
 	)
 
+	domainID, err := service.DomainID32(app.GetDc())
+	if err != nil {
+		return nil, err
+	}
+
 	// record (pending) link ; copies guest data into target gaps ; idempotent
 	link, err := api.Service.LinkContacts(
 		rpc.Context, &service.LinkContactsRequest{
-			DomainId:  int32(app.GetDc()),
+			DomainId:  domainID,
 			SourceId:  source.Id,
 			TargetId:  target.Id,
 			AppId:     app.ClientId(),

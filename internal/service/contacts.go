@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"math"
 	"slices"
 	"strconv"
 
@@ -433,11 +434,29 @@ func (c *Manager) LinkContacts(ctx context.Context, req *LinkContactsRequest) (*
 	return c.opts.Contacts.LinkContacts(ctx, req)
 }
 
+// DomainID32 narrows the Business (Domain) [dc] id to the int32 of the
+// contacts service contract ; fails instead of silently wrapping.
+func DomainID32(dc int64) (int32, error) {
+	if dc < math.MinInt32 || dc > math.MaxInt32 {
+		return 0, errors.BadRequest(
+			errors.Status("DOMAIN_ID_OUT_OF_RANGE"),
+			errors.Message("messaging: domain id( %d ) is out of int32 range", dc),
+		)
+	}
+
+	return int32(dc), nil
+}
+
 // GetContactLink returns the most recent link of the authenticated [targetID] Contact.
 func (c *Manager) GetContactLink(ctx context.Context, dc int64, targetID string) (*ContactLink, error) {
+	domainID, err := DomainID32(dc)
+	if err != nil {
+		return nil, err
+	}
+
 	return c.opts.Contacts.GetContactLink(
 		ctx, &impb.GetContactLinkRequest{
-			DomainId: int32(dc),
+			DomainId: domainID,
 			Key: &impb.GetContactLinkRequest_TargetId{
 				TargetId: targetID,
 			},
