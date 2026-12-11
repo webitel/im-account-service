@@ -186,7 +186,7 @@ func newLinkFixture(t *testing.T, setup func(*linkSetup)) *linkFixture {
 	t.Helper()
 
 	opts := &linkSetup{
-		identityLink: &adminpb.IdentityLink{Enabled: true},
+		identityLink: &adminpb.IdentityLink{Enabled: true, Issuers: []string{"widget"}},
 		guest: &contactpb.Contact{
 			Id:       guestId,
 			DomainId: 1,
@@ -312,6 +312,24 @@ func TestLinkIdentity_Rejected(t *testing.T) {
 			name: "issuer not allowed",
 			setup: func(s *linkSetup) {
 				s.identityLink.Issuers = []string{"other"}
+			},
+			code:   codes.PermissionDenied,
+			status: "IDENTITY_LINK_ISSUER_NOT_ALLOWED",
+		},
+		{
+			name: "no issuers configured",
+			setup: func(s *linkSetup) {
+				s.identityLink.Issuers = nil
+			},
+			code:   codes.PermissionDenied,
+			status: "IDENTITY_LINK_ISSUER_NOT_ALLOWED",
+		},
+		{
+			name: "JWT login issuer as guest",
+			setup: func(s *linkSetup) {
+				s.identityLink.Issuers = []string{"widget", "customer"}
+				s.guest.IssId = "customer"
+				s.session.Contact.Iss = "customer"
 			},
 			code:   codes.PermissionDenied,
 			status: "IDENTITY_LINK_ISSUER_NOT_ALLOWED",

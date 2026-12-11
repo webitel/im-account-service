@@ -138,7 +138,8 @@ type IdentityLink struct {
 	// Enables Account.LinkIdentity for this application.
 	Enabled bool `protobuf:"varint,1,opt,name=enabled,proto3" json:"enabled,omitempty"`
 	// OPTIONAL. Guest identity issuer(s) allowed to be linked (source).
-	// Empty - any issuer from the application's iDp list.
+	// Empty - none: identity link is denied until the anonymous issuer(s) are listed.
+	// The issuer of the authenticated (JWT) contact is never allowed as a source.
 	Issuers []string `protobuf:"bytes,2,rep,name=issuers,proto3" json:"issuers,omitempty"`
 }
 

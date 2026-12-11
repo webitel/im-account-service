@@ -293,16 +293,24 @@ func (c AppClients) IdentityLink() *IdentityLink {
 // IdentityLink scheme of the Application (Client) configuration
 type IdentityLink struct {
 	app     *Application
-	issuers []string // guest (source) issuers allowed ; empty - any of app.clients.iDp
+	issuers []string // guest (source) issuers allowed ; empty - none
 }
 
 // AllowIssuer reports whether a guest (source) Contact of the given [iss]
-// issuer may be linked to an authenticated Contact via this Application.
+// issuer may be linked to an authenticated Contact of the [targetIss] issuer
+// via this Application.
 //
-// Empty [issuers] configuration allows any issuer of the Application iDp list.
-// Reserved (system) issuers, e.g. "webitel" or "bot", are never allowed.
-func (c *IdentityLink) AllowIssuer(iss string) bool {
-	if c == nil || iss == "" {
+// Deny by default: only the issuers listed in the [issuers] configuration are
+// allowed ; empty configuration allows none. The guest identity of the Token
+// (identity) grant is NOT proven (iss, sub are given by the client), so any
+// issuer not explicitly marked as anonymous could be used to forge the source.
+//
+// Never allowed:
+//   - reserved (system) issuers, e.g. "webitel" or "bot" ;
+//   - the issuer of the authenticated (JWT) Contact [targetIss]: an identity of
+//     the JWT login issuer is NOT a guest and MUST NOT be linked as such.
+func (c *IdentityLink) AllowIssuer(iss, targetIss string) bool {
+	if c == nil || iss == "" || len(c.issuers) == 0 {
 		return false
 	}
 
@@ -311,13 +319,12 @@ func (c *IdentityLink) AllowIssuer(iss string) bool {
 		return false
 	}
 
-	if len(c.issuers) > 0 {
-		return slices.Contains(c.issuers, iss)
+	if targetIss != "" && strings.EqualFold(iss, targetIss) {
+		// JWT login issuer
+		return false
 	}
-	// default: any trusted iDp issuer
-	_, ok := c.app.opts.GetClients().GetIDp()[iss]
 
-	return ok
+	return slices.Contains(c.issuers, iss)
 }
 
 // JWTAuthentication scheme of the Application (Client) configuration

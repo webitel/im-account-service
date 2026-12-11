@@ -27,18 +27,22 @@ func TestAppClients_IdentityLink(t *testing.T) {
 	}
 
 	tests := []struct {
-		name    string
-		issuers []string
-		iss     string
-		want    bool
+		name      string
+		issuers   []string
+		iss       string
+		targetIss string
+		want      bool
 	}{
-		{"any iDp issuer", nil, "widget", true},
-		{"not an iDp issuer", nil, "unknown", false},
-		{"empty issuer", nil, "", false},
-		{"reserved webitel", nil, "webitel", false},
-		{"reserved bot", []string{"bot"}, "bot", false},
-		{"listed issuer", []string{"widget"}, "widget", true},
-		{"not listed issuer", []string{"widget"}, "customer", false},
+		{"none configured denies iDp issuer", nil, "widget", "customer", false},
+		{"none configured denies unknown", nil, "unknown", "customer", false},
+		{"empty issuer", []string{"widget"}, "", "customer", false},
+		{"reserved webitel", []string{"webitel"}, "webitel", "customer", false},
+		{"reserved bot", []string{"bot"}, "bot", "customer", false},
+		{"listed issuer", []string{"widget"}, "widget", "customer", true},
+		{"listed issuer, no target issuer", []string{"widget"}, "widget", "", true},
+		{"not listed issuer", []string{"widget"}, "customer", "customer", false},
+		{"JWT login issuer listed", []string{"widget", "customer"}, "customer", "customer", false},
+		{"JWT login issuer case-insensitive", []string{"Customer"}, "Customer", "customer", false},
 	}
 
 	for _, tc := range tests {
@@ -48,8 +52,8 @@ func TestAppClients_IdentityLink(t *testing.T) {
 				t.Fatal("IdentityLink() = nil, want enabled")
 			}
 
-			if got := scheme.AllowIssuer(tc.iss); got != tc.want {
-				t.Errorf("AllowIssuer(%q) = %v, want %v", tc.iss, got, tc.want)
+			if got := scheme.AllowIssuer(tc.iss, tc.targetIss); got != tc.want {
+				t.Errorf("AllowIssuer(%q, %q) = %v, want %v", tc.iss, tc.targetIss, got, tc.want)
 			}
 		})
 	}

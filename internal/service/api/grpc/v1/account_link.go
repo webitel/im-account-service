@@ -25,7 +25,8 @@ var (
 		errors.Message("messaging: identity link not allowed"),
 	)
 
-	// guest (source) Contact issuer not in app.clients.identity_link.issuers
+	// guest (source) Contact issuer not in app.clients.identity_link.issuers,
+	// none configured, or the issuer of the authenticated (JWT) Contact
 	ErrIdentityLinkIssuer = errors.Forbidden(
 		errors.Status("IDENTITY_LINK_ISSUER_NOT_ALLOWED"),
 		errors.Message("messaging: identity link of the guest issuer not allowed"),
@@ -294,12 +295,13 @@ func checkIdentityLink(scheme *model.IdentityLink, rpc, guest *service.Context) 
 		return ErrIdentityLinkSource
 	}
 
-	if !scheme.AllowIssuer(source.Iss) {
-		return ErrIdentityLinkIssuer
-	}
-
 	if source.Id == target.Id || (source.Iss == target.Iss && source.Sub == target.Sub) {
 		return ErrIdentityLinkSelf
+	}
+
+	// guest issuer MUST be listed ; never the JWT login (target) issuer
+	if !scheme.AllowIssuer(source.Iss, target.Iss) {
+		return ErrIdentityLinkIssuer
 	}
 
 	// [ OK ]
