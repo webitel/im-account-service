@@ -271,6 +271,62 @@ func (c AppClients) JWTAuthentication() *JWTAuthentication {
 	return c.jwt
 }
 
+// IdentityLink returns the anonymous (guest) to authenticated (JWT) Contact
+// linking scheme of the Application, or nil when it is not configured or disabled.
+func (c AppClients) IdentityLink() *IdentityLink {
+	if c.app == nil {
+		return nil
+	}
+
+	opts := c.app.opts.GetClients().GetIdentityLink()
+	if !opts.GetEnabled() {
+		// No configuration | Disabled !
+		return nil
+	}
+
+	return &IdentityLink{
+		app:     c.app,
+		issuers: slices.Clone(opts.GetIssuers()),
+	}
+}
+
+// IdentityLink scheme of the Application (Client) configuration
+type IdentityLink struct {
+	app     *Application
+	issuers []string // guest (source) issuers allowed ; empty - none
+}
+
+// AllowIssuer reports whether a guest (source) Contact of the given [iss]
+// issuer may be linked to an authenticated Contact of the [targetIss] issuer
+// via this Application.
+//
+// Deny by default: only the issuers listed in the [issuers] configuration are
+// allowed ; empty configuration allows none. The guest identity of the Token
+// (identity) grant is NOT proven (iss, sub are given by the client), so any
+// issuer not explicitly marked as anonymous could be used to forge the source.
+//
+// Never allowed:
+//   - reserved (system) issuers, e.g. "webitel" or "bot" ;
+//   - the issuer of the authenticated (JWT) Contact [targetIss]: an identity of
+//     the JWT login issuer is NOT a guest and MUST NOT be linked as such.
+func (c *IdentityLink) AllowIssuer(iss, targetIss string) bool {
+	if c == nil || iss == "" || len(c.issuers) == 0 {
+		return false
+	}
+
+	if isValidIssuer(iss) != nil {
+		// reserved (system) or invalid issuer
+		return false
+	}
+
+	if targetIss != "" && strings.EqualFold(iss, targetIss) {
+		// JWT login issuer
+		return false
+	}
+
+	return slices.Contains(c.issuers, iss)
+}
+
 // JWTAuthentication scheme of the Application (Client) configuration
 type JWTAuthentication struct {
 	app *Application

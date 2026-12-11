@@ -35,3 +35,14 @@ func (c *ContactsClient) DeleteContact(ctx context.Context, in *impb.DeleteConta
 	return c.ContactsClient.DeleteContact(ctx, in, opts...)
 }
 
+func (c *ContactsClient) LinkContacts(ctx context.Context, in *impb.LinkContactsRequest, opts ...grpc.CallOption) (*impb.ContactLink, error) {
+	return c.ContactsClient.LinkContacts(ctx, in, opts...)
+}
+
+func (c *ContactsClient) CompleteContactLink(ctx context.Context, in *impb.CompleteContactLinkRequest, opts ...grpc.CallOption) (*impb.ContactLink, error) {
+	return c.ContactsClient.CompleteContactLink(ctx, in, opts...)
+}
+
+func (c *ContactsClient) GetContactLink(ctx context.Context, in *impb.GetContactLinkRequest, opts ...grpc.CallOption) (*impb.ContactLink, error) {
+	return c.ContactsClient.GetContactLink(ctx, in, opts...)
+}

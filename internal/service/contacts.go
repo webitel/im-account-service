@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"math"
 	"slices"
 	"strconv"
 
@@ -279,6 +280,7 @@ func contactFromProtoV1(src *impb.Contact, dst *model.Contact) bool {
 		Sub: src.Subject,
 
 		Type:     src.Type,
+		IsBot:    src.GetIsBot(),
 		Name:     src.Name,
 		ChatName: src.GetChatDisplayName(),
 		Username: src.Username,
@@ -416,4 +418,48 @@ func contactMdFormProtoV1(src *model.Contact) (metadata map[string]string) {
 		metadata = nil
 	}
 	return metadata
+}
+
+// ContactLink of an anonymous (guest) Contact (source) to an authenticated Contact (target).
+type ContactLink = impb.ContactLink
+
+// LinkContactsRequest records a link of the guest (source) Contact to the authenticated (target) Contact.
+type LinkContactsRequest = impb.LinkContactsRequest
+
+// LinkContacts records a (pending) link of the guest [req.SourceId] Contact
+// to the authenticated [req.TargetId] Contact ; idempotent for the same pair.
+//
+// The contacts service rejects a source already linked to another target (AlreadyExists).
+func (c *Manager) LinkContacts(ctx context.Context, req *LinkContactsRequest) (*ContactLink, error) {
+	return c.opts.Contacts.LinkContacts(ctx, req)
+}
+
+// DomainID32 narrows the Business (Domain) [dc] id to the int32 of the
+// contacts service contract ; fails instead of silently wrapping.
+func DomainID32(dc int64) (int32, error) {
+	if dc < math.MinInt32 || dc > math.MaxInt32 {
+		return 0, errors.BadRequest(
+			errors.Status("DOMAIN_ID_OUT_OF_RANGE"),
+			errors.Message("messaging: domain id( %d ) is out of int32 range", dc),
+		)
+	}
+
+	return int32(dc), nil
+}
+
+// GetContactLink returns the most recent link of the authenticated [targetID] Contact.
+func (c *Manager) GetContactLink(ctx context.Context, dc int64, targetID string) (*ContactLink, error) {
+	domainID, err := DomainID32(dc)
+	if err != nil {
+		return nil, err
+	}
+
+	return c.opts.Contacts.GetContactLink(
+		ctx, &impb.GetContactLinkRequest{
+			DomainId: domainID,
+			Key: &impb.GetContactLinkRequest_TargetId{
+				TargetId: targetID,
+			},
+		},
+	)
 }

@@ -77,6 +77,8 @@ type Contact struct {
 	Id string
 	// [IM] Application ID this Contact was registered with
 	App string
+	// Whether this is a bot (service) Contact ; read-only, contacts service
+	IsBot bool
 
 	// ------------------------------------ //
 	//           Identity Claims            //
