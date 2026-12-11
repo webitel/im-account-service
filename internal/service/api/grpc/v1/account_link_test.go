@@ -36,6 +36,7 @@ func (p *fakePublisher) Publish(topic string, msgs ...*message.Message) error {
 		p.topics = append(p.topics, topic)
 		p.msgs = append(p.msgs, msg)
 	}
+
 	return nil
 }
 
@@ -69,34 +70,42 @@ func (b fakeBroker) GetFactory() factory.Factory { return b.factory }
 
 type fakeSessions struct {
 	store.SessionStore
+
 	data    []*model.Authorization
 	deleted []string
 }
 
 func (s *fakeSessions) Search(req store.ListSessionRequest) (*model.SessionList, error) {
 	res := &model.SessionList{}
+
 	for _, row := range s.data {
 		if slices.Contains(s.deleted, row.Id) {
 			continue
 		}
+
 		if req.Token != "" && (row.Grant == nil || row.Grant.Token != req.Token) {
 			continue
 		}
+
 		if req.Id != "" && row.Id != req.Id {
 			continue
 		}
+
 		res.Data = append(res.Data, row)
 	}
+
 	return res, nil
 }
 
 func (s *fakeSessions) Delete(_ context.Context, id string) error {
 	s.deleted = append(s.deleted, id)
+
 	return nil
 }
 
 type fakeContacts struct {
 	contactpb.ContactsClient
+
 	contacts []*contactpb.Contact
 
 	linkReq *contactpb.LinkContactsRequest
@@ -110,15 +119,19 @@ type fakeContacts struct {
 
 func (c *fakeContacts) SearchContact(_ context.Context, in *contactpb.SearchContactRequest, _ ...grpc.CallOption) (*contactpb.ContactList, error) {
 	res := &contactpb.ContactList{}
+
 	for _, row := range c.contacts {
-		if len(in.Ids) > 0 && !slices.Contains(in.Ids, row.Id) {
+		if len(in.GetIds()) > 0 && !slices.Contains(in.GetIds(), row.GetId()) {
 			continue
 		}
-		if len(in.Subjects) > 0 && !slices.Contains(in.Subjects, row.Subject) {
+
+		if len(in.GetSubjects()) > 0 && !slices.Contains(in.GetSubjects(), row.GetSubject()) {
 			continue
 		}
+
 		res.Contacts = append(res.Contacts, row)
 	}
+
 	return res, nil
 }
 
@@ -127,18 +140,21 @@ func (c *fakeContacts) LinkContacts(_ context.Context, in *contactpb.LinkContact
 	if c.linkErr != nil {
 		return nil, c.linkErr
 	}
+
 	if c.link != nil {
 		return c.link, nil
 	}
+
 	return &contactpb.ContactLink{
-		SourceId: in.SourceId,
-		TargetId: in.TargetId,
+		SourceId: in.GetSourceId(),
+		TargetId: in.GetTargetId(),
 		State:    contactpb.ContactLinkState_CONTACT_LINK_STATE_PENDING,
 	}, nil
 }
 
 func (c *fakeContacts) GetContactLink(_ context.Context, in *contactpb.GetContactLinkRequest, _ ...grpc.CallOption) (*contactpb.ContactLink, error) {
 	c.getLinkReq = in
+
 	return c.getLink, c.getLinkErr
 }
 
@@ -231,6 +247,7 @@ func newLinkFixture(t *testing.T, setup func(*linkSetup)) *linkFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	target := &model.Contact{
 		Dc: 1, Id: targetId, App: linkAppId,
 		Iss: "customer", Sub: "user-1", Type: "customer",
@@ -261,6 +278,7 @@ func errorStatus(err error) string {
 	if e, ok := errors.FromError(err); ok && e != nil {
 		return e.Status
 	}
+
 	return ""
 }
 
@@ -394,25 +412,29 @@ func TestLinkIdentity_Rejected(t *testing.T) {
 				token = "im:" + guestToken
 			}
 
-			res, err := fx.api.linkIdentity(fx.rpc, &v1.LinkIdentityRequest{
+			res, err := fx.api.linkGuestIdentity(fx.rpc, &v1.LinkIdentityRequest{
 				GuestAccessToken: token,
 			})
-
 			if err == nil {
-				t.Fatalf("linkIdentity() = %v, want error", res)
+				t.Fatalf("linkGuestIdentity() = %v, want error", res)
 			}
+
 			if code := status.Code(err); code != tc.code {
 				t.Errorf("code = %v, want %v (err = %v)", code, tc.code, err)
 			}
+
 			if tc.status != "" && errorStatus(err) != tc.status {
 				t.Errorf("status = %q, want %q (err = %v)", errorStatus(err), tc.status, err)
 			}
+
 			if fx.contacts.linkReq != nil {
 				t.Error("contacts.LinkContacts must not be called")
 			}
+
 			if len(fx.sessions.deleted) != 0 {
 				t.Errorf("sessions deleted = %v, want none", fx.sessions.deleted)
 			}
+
 			if len(fx.pub.topics) != 0 {
 				t.Errorf("published = %v, want none", fx.pub.topics)
 			}
@@ -425,19 +447,20 @@ func TestLinkIdentity_Success(t *testing.T) {
 		s.identityLink.Issuers = []string{"widget"}
 	})
 
-	res, err := fx.api.linkIdentity(fx.rpc, &v1.LinkIdentityRequest{
+	res, err := fx.api.linkGuestIdentity(fx.rpc, &v1.LinkIdentityRequest{
 		GuestAccessToken: "im:" + guestToken,
 	})
 	if err != nil {
-		t.Fatalf("linkIdentity() error = %v", err)
+		t.Fatalf("linkGuestIdentity() error = %v", err)
 	}
 
 	req := fx.contacts.linkReq
 	if req == nil {
 		t.Fatal("contacts.LinkContacts not called")
 	}
-	if req.DomainId != 1 || req.SourceId != guestId || req.TargetId != targetId ||
-		req.AppId != linkAppId || req.SessionId != "session-guest" || req.DeviceId != linkDeviceId {
+
+	if req.GetDomainId() != 1 || req.GetSourceId() != guestId || req.GetTargetId() != targetId ||
+		req.GetAppId() != linkAppId || req.GetSessionId() != "session-guest" || req.GetDeviceId() != linkDeviceId {
 		t.Errorf("LinkContacts request = %v", req)
 	}
 
@@ -448,31 +471,37 @@ func TestLinkIdentity_Success(t *testing.T) {
 	if !res.GetPending() || res.GetAlreadyLinked() {
 		t.Errorf("pending = %v, already_linked = %v ; want true, false", res.GetPending(), res.GetAlreadyLinked())
 	}
+
 	assertLinkContacts(t, res)
 
 	if !slices.Equal(fx.pub.topics, []string{"updates.contact.linked.1"}) {
 		t.Fatalf("published topics = %v, want [updates.contact.linked.1]", fx.pub.topics)
 	}
+
 	msg := fx.pub.msgs[0]
 	if typ := msg.Metadata[updates.MessageTypeHeader]; typ != "webitel.im.service.auth.v1.UpdateContactLinked" {
 		t.Errorf("message type = %q", typ)
 	}
+
 	var update v1.UpdateContactLinked
 	if err := updates.DefaultCodec.Decode(msg.Payload, &update); err != nil {
 		t.Fatalf("decode update: %v", err)
 	}
+
 	if update.GetSource().GetId() != "session-guest" || update.GetSource().GetContact().GetId() != guestId {
 		t.Errorf("update.source = %v", update.GetSource())
 	}
+
 	if update.GetTarget().GetId() != targetId || update.GetTarget().GetName() != "John Doe" {
 		t.Errorf("update.target = %v", update.GetTarget())
 	}
+
 	if update.GetTarget().GetEmail() != "" {
 		t.Error("update.target must not carry identity claims (email)")
 	}
 
 	// guest token revoked
-	_, err = fx.api.linkIdentity(fx.rpc, &v1.LinkIdentityRequest{
+	_, err = fx.api.linkGuestIdentity(fx.rpc, &v1.LinkIdentityRequest{
 		GuestAccessToken: "im:" + guestToken,
 	})
 	if code := status.Code(err); code != codes.Unauthenticated {
@@ -490,15 +519,17 @@ func TestLinkIdentity_AlreadyLinked(t *testing.T) {
 			AlreadyLinked: true,
 		}
 
-		res, err := fx.api.linkIdentity(fx.rpc, &v1.LinkIdentityRequest{
+		res, err := fx.api.linkGuestIdentity(fx.rpc, &v1.LinkIdentityRequest{
 			GuestAccessToken: "im:" + guestToken,
 		})
 		if err != nil {
-			t.Fatalf("linkIdentity() error = %v", err)
+			t.Fatalf("linkGuestIdentity() error = %v", err)
 		}
+
 		if !res.GetAlreadyLinked() || res.GetPending() {
 			t.Errorf("already_linked = %v, pending = %v ; want true, false", res.GetAlreadyLinked(), res.GetPending())
 		}
+
 		assertLinkContacts(t, res)
 	})
 
@@ -510,12 +541,13 @@ func TestLinkIdentity_AlreadyLinked(t *testing.T) {
 			State:    contactpb.ContactLinkState_CONTACT_LINK_STATE_COMPLETED,
 		}
 
-		res, err := fx.api.linkIdentity(fx.rpc, &v1.LinkIdentityRequest{
+		res, err := fx.api.linkGuestIdentity(fx.rpc, &v1.LinkIdentityRequest{
 			GuestAccessToken: "im:" + guestToken,
 		})
 		if err != nil {
-			t.Fatalf("linkIdentity() error = %v", err)
+			t.Fatalf("linkGuestIdentity() error = %v", err)
 		}
+
 		if !res.GetAlreadyLinked() || res.GetPending() {
 			t.Errorf("already_linked = %v, pending = %v ; want true, false", res.GetAlreadyLinked(), res.GetPending())
 		}
@@ -525,15 +557,17 @@ func TestLinkIdentity_AlreadyLinked(t *testing.T) {
 		fx := newLinkFixture(t, nil)
 		fx.contacts.linkErr = status.Error(codes.AlreadyExists, "contact: source already linked")
 
-		_, err := fx.api.linkIdentity(fx.rpc, &v1.LinkIdentityRequest{
+		_, err := fx.api.linkGuestIdentity(fx.rpc, &v1.LinkIdentityRequest{
 			GuestAccessToken: "im:" + guestToken,
 		})
 		if code := status.Code(err); code != codes.AlreadyExists {
 			t.Fatalf("code = %v, want %v (err = %v)", code, codes.AlreadyExists, err)
 		}
+
 		if e, _ := errors.FromError(err); e == nil || e.Code != 409 || e.Status != "IDENTITY_ALREADY_LINKED" {
 			t.Errorf("error = %v, want (409) IDENTITY_ALREADY_LINKED", err)
 		}
+
 		if len(fx.sessions.deleted) != 0 || len(fx.pub.topics) != 0 {
 			t.Error("guest session must stay on conflict")
 		}
@@ -605,27 +639,33 @@ func TestLinkIdentity_Retry(t *testing.T) {
 			fx.contacts.getLink = tc.link
 			fx.contacts.getLinkErr = tc.linkErr
 
-			res, err := fx.api.linkIdentity(fx.rpc, &v1.LinkIdentityRequest{})
+			res, err := fx.api.linkGuestIdentity(fx.rpc, &v1.LinkIdentityRequest{})
 
 			if code := status.Code(err); code != tc.code {
 				t.Fatalf("code = %v, want %v (err = %v)", code, tc.code, err)
 			}
+
 			if req := fx.contacts.getLinkReq; req.GetTargetId() != targetId || req.GetDomainId() != 1 {
 				t.Errorf("GetContactLink request = %v", req)
 			}
+
 			if fx.contacts.linkReq != nil || len(fx.sessions.deleted) != 0 || len(fx.pub.topics) != 0 {
 				t.Error("retry must not link, revoke or publish")
 			}
+
 			if tc.code == codes.InvalidArgument && errorStatus(err) != "IDENTITY_LINK_NOT_PENDING" {
 				t.Errorf("status = %q, want IDENTITY_LINK_NOT_PENDING", errorStatus(err))
 			}
+
 			if err != nil {
 				return
 			}
+
 			wantPending := tc.link.GetState() == contactpb.ContactLinkState_CONTACT_LINK_STATE_PENDING
 			if res.GetPending() != wantPending || !res.GetAlreadyLinked() {
 				t.Errorf("pending = %v, already_linked = %v ; want %v, true", res.GetPending(), res.GetAlreadyLinked(), wantPending)
 			}
+
 			assertLinkContacts(t, res)
 		})
 	}
@@ -634,10 +674,12 @@ func TestLinkIdentity_Retry(t *testing.T) {
 		fx := newLinkFixture(t, func(s *linkSetup) {
 			s.identityLink.Enabled = false
 		})
-		_, err := fx.api.linkIdentity(fx.rpc, &v1.LinkIdentityRequest{})
+
+		_, err := fx.api.linkGuestIdentity(fx.rpc, &v1.LinkIdentityRequest{})
 		if code := status.Code(err); code != codes.PermissionDenied {
 			t.Errorf("code = %v, want %v", code, codes.PermissionDenied)
 		}
+
 		if fx.contacts.getLinkReq != nil {
 			t.Error("contacts.GetContactLink must not be called")
 		}
@@ -647,13 +689,16 @@ func TestLinkIdentity_Retry(t *testing.T) {
 // gateway requires ( id, sub, iss, dc ) of both contacts and ( dc, app_id ) of the authorization
 func assertLinkContacts(t *testing.T, res *v1.LinkIdentityResponse) {
 	t.Helper()
+
 	src, dst := res.GetSource(), res.GetTarget()
 	if src.GetId() != guestId || src.GetIss() != "widget" || src.GetSub() != "guest-1" || src.GetDc() != 1 {
 		t.Errorf("source = %v", src)
 	}
+
 	if dst.GetId() != targetId || dst.GetIss() != "customer" || dst.GetSub() != "user-1" || dst.GetDc() != 1 {
 		t.Errorf("target = %v", dst)
 	}
+
 	authN := res.GetAuthorization()
 	if authN.GetDc() != 1 || authN.GetAppId() != linkAppId || !authN.GetCurrent() || authN.GetContact().GetId() != targetId {
 		t.Errorf("authorization = %v, want current target ( dc: 1, app_id: %s )", authN, linkAppId)

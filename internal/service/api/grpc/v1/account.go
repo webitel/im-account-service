@@ -272,7 +272,6 @@ func (api *AccountService) Inspect(ctx context.Context, req *v1.InspectRequest) 
 
 // Link anonymous (guest) identity to the authenticated (JWT) Contact
 func (api *AccountService) LinkIdentity(ctx context.Context, req *v1.LinkIdentityRequest) (*v1.LinkIdentityResponse, error) {
-
 	// region: Authentication
 	// Target: customer JWT, verified by the App JWKs ; NO (internal) session token accepted
 	rpc, err := api.Service.GetContext(
@@ -300,7 +299,7 @@ func (api *AccountService) LinkIdentity(ctx context.Context, req *v1.LinkIdentit
 	}
 	// endregion: Authentication
 
-	return api.linkIdentity(rpc, req)
+	return api.linkGuestIdentity(rpc, req)
 }
 
 // Register device to receive PUSH notifications
@@ -765,10 +764,12 @@ func contactProtoV1(contact *model.Contact) *v1.Contact {
 	if contact == nil {
 		return nil
 	}
+
 	var metadata *structpb.Struct
 	if len(contact.Metadata) > 0 {
 		metadata, _ = structpb.NewStruct(contact.Metadata)
 	}
+
 	return &v1.Contact{
 		Dc:                  contact.Dc,
 		Id:                  contact.Id,
@@ -798,7 +799,6 @@ func contactProtoV1(contact *model.Contact) *v1.Contact {
 		DeletedAt:           0,
 	}
 }
-
 
 func authorizationFormProtoV1(src *model.Authorization) *v1.Authorization {
 

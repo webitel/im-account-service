@@ -21,6 +21,7 @@ func TestAppClients_IdentityLink(t *testing.T) {
 	if newApp(nil).Clients().IdentityLink() != nil {
 		t.Error("IdentityLink() must be nil when not configured")
 	}
+
 	if newApp(&v1.IdentityLink{Enabled: false, Issuers: []string{"widget"}}).Clients().IdentityLink() != nil {
 		t.Error("IdentityLink() must be nil when disabled")
 	}
@@ -46,6 +47,7 @@ func TestAppClients_IdentityLink(t *testing.T) {
 			if scheme == nil {
 				t.Fatal("IdentityLink() = nil, want enabled")
 			}
+
 			if got := scheme.AllowIssuer(tc.iss); got != tc.want {
 				t.Errorf("AllowIssuer(%q) = %v, want %v", tc.iss, got, tc.want)
 			}

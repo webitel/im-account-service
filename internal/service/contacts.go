@@ -433,13 +433,13 @@ func (c *Manager) LinkContacts(ctx context.Context, req *LinkContactsRequest) (*
 	return c.opts.Contacts.LinkContacts(ctx, req)
 }
 
-// GetContactLink returns the most recent link of the authenticated [targetId] Contact.
-func (c *Manager) GetContactLink(ctx context.Context, dc int64, targetId string) (*ContactLink, error) {
+// GetContactLink returns the most recent link of the authenticated [targetID] Contact.
+func (c *Manager) GetContactLink(ctx context.Context, dc int64, targetID string) (*ContactLink, error) {
 	return c.opts.Contacts.GetContactLink(
 		ctx, &impb.GetContactLinkRequest{
 			DomainId: int32(dc),
 			Key: &impb.GetContactLinkRequest_TargetId{
-				TargetId: targetId,
+				TargetId: targetID,
 			},
 		},
 	)

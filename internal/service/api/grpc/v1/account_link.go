@@ -12,7 +12,7 @@ import (
 	"github.com/webitel/im-account-service/internal/model"
 	"github.com/webitel/im-account-service/internal/service"
 	"github.com/webitel/im-account-service/internal/service/auth"
-	v1 "github.com/webitel/im-account-service/proto/gen/im/service/auth/v1"
+	"github.com/webitel/im-account-service/proto/gen/im/service/auth/v1"
 	contactpb "github.com/webitel/im-account-service/proto/gen/im/service/contact/v1"
 )
 
@@ -63,12 +63,11 @@ var (
 	)
 )
 
-// linkIdentity links the guest (source) Contact of the [req.guest_access_token]
+// linkGuestIdentity links the guest (source) Contact of the [req.guest_access_token]
 // session to the authenticated (target) [rpc.Contact] of the customer JWT.
 //
 // Without [req.guest_access_token] (retry) the pending link of the target is returned.
-func (api *AccountService) linkIdentity(rpc *service.Context, req *v1.LinkIdentityRequest) (*v1.LinkIdentityResponse, error) {
-
+func (api *AccountService) linkGuestIdentity(rpc *service.Context, req *authpb.LinkIdentityRequest) (*authpb.LinkIdentityResponse, error) {
 	app := rpc.App
 	if app == nil {
 		return nil, auth.ErrClientRequired
@@ -122,7 +121,6 @@ func (api *AccountService) linkIdentity(rpc *service.Context, req *v1.LinkIdenti
 			DeviceId:  session.Device.Id,
 		},
 	)
-
 	if err != nil {
 		return nil, linkContactsError(err)
 	}
@@ -155,8 +153,7 @@ func (api *AccountService) linkIdentity(rpc *service.Context, req *v1.LinkIdenti
 // PENDING   - already_linked: true, pending: true  ; hand-over to be retried
 // COMPLETED - already_linked: true, pending: false ; nothing to do
 // otherwise - (400) IDENTITY_LINK_NOT_PENDING
-func (api *AccountService) linkIdentityPending(rpc *service.Context) (*v1.LinkIdentityResponse, error) {
-
+func (api *AccountService) linkIdentityPending(rpc *service.Context) (*authpb.LinkIdentityResponse, error) {
 	dc := rpc.App.GetDc()
 	target := rpc.Contact
 
@@ -175,6 +172,8 @@ func (api *AccountService) linkIdentityPending(rpc *service.Context) (*v1.LinkId
 	switch link.GetState() {
 	case contactpb.ContactLinkState_CONTACT_LINK_STATE_PENDING,
 		contactpb.ContactLinkState_CONTACT_LINK_STATE_COMPLETED:
+	case contactpb.ContactLinkState_CONTACT_LINK_STATE_UNSPECIFIED:
+		link = nil // no link recorded
 	default:
 		link = nil // unknown state
 	}
@@ -189,7 +188,6 @@ func (api *AccountService) linkIdentityPending(rpc *service.Context) (*v1.LinkId
 		service.FindContactDc(dc),
 		service.FindContactId(link.GetSourceId()),
 	)
-
 	if err != nil {
 		return nil, err
 	}
@@ -208,13 +206,13 @@ func (api *AccountService) linkIdentityPending(rpc *service.Context) (*v1.LinkId
 	}
 	// recorded by the previous request
 	res.AlreadyLinked = true
+
 	return res, nil
 }
 
 // guestAuthorization authenticates the guest (source) [token] session
 // within the current [rpc] App (Client) and Device credentials.
 func guestAuthorization(rpc *service.Context, token string) (*service.Context, error) {
-
 	header := rpc.Header.Copy()
 	// target JWT payload MUST NOT be propagated with the guest context
 	header.Delete(service.XJwtPayloadHeader)
@@ -256,13 +254,13 @@ func guestAuthorization(rpc *service.Context, token string) (*service.Context, e
 	}
 
 	guest.Dc = guest.Session.Dc
+
 	return guest, nil
 }
 
 // checkIdentityLink verifies the guest (source) Authorization can be linked
 // to the authenticated (target) [rpc] Contact under the App [scheme] policy.
 func checkIdentityLink(scheme *model.IdentityLink, rpc, guest *service.Context) error {
-
 	if scheme == nil {
 		return ErrIdentityLinkDisabled
 	}
@@ -314,11 +312,11 @@ func linkContactsError(err error) error {
 		// (409) source already linked to another target
 		return ErrIdentityLinkConflict
 	}
+
 	return err
 }
 
-func linkIdentityResponse(rpc *service.Context, source *model.Contact, link *contactpb.ContactLink) (*v1.LinkIdentityResponse, error) {
-
+func linkIdentityResponse(rpc *service.Context, source *model.Contact, link *contactpb.ContactLink) (*authpb.LinkIdentityResponse, error) {
 	// target (JWT) Authorization
 	authN, err := currentAuthorizationProtoV1(rpc)
 	if err != nil {
@@ -326,15 +324,17 @@ func linkIdentityResponse(rpc *service.Context, source *model.Contact, link *con
 	}
 
 	// target (JWT) session MAY be NOT persisted ; ensure ( dc, app_id ) for the caller
-	if authN.Dc < 1 {
+	if authN.GetDc() < 1 {
 		authN.Dc = rpc.App.GetDc()
 	}
-	if authN.AppId == "" {
+
+	if authN.GetAppId() == "" {
 		authN.AppId = rpc.App.ClientId()
 	}
 
 	state := link.GetState()
-	return &v1.LinkIdentityResponse{
+
+	return &authpb.LinkIdentityResponse{
 		Authorization: authN,
 		Source:        contactProtoV1(source),
 		Target:        contactProtoV1(rpc.Contact),
@@ -347,11 +347,12 @@ func linkIdentityResponse(rpc *service.Context, source *model.Contact, link *con
 
 // contactRefProtoV1 encodes the Contact reference with its display name only ;
 // NO identity claims (email, phone etc.) published with the Updates.
-func contactRefProtoV1(contact *model.Contact) *v1.Contact {
+func contactRefProtoV1(contact *model.Contact) *authpb.Contact {
 	if contact == nil {
 		return nil
 	}
-	return &v1.Contact{
+
+	return &authpb.Contact{
 		Dc:       contact.Dc,
 		Id:       contact.Id,
 		Iss:      contact.Iss,

@@ -277,11 +277,13 @@ func (c AppClients) IdentityLink() *IdentityLink {
 	if c.app == nil {
 		return nil
 	}
+
 	opts := c.app.opts.GetClients().GetIdentityLink()
 	if !opts.GetEnabled() {
 		// No configuration | Disabled !
 		return nil
 	}
+
 	return &IdentityLink{
 		app:     c.app,
 		issuers: slices.Clone(opts.GetIssuers()),
@@ -303,15 +305,18 @@ func (c *IdentityLink) AllowIssuer(iss string) bool {
 	if c == nil || iss == "" {
 		return false
 	}
+
 	if isValidIssuer(iss) != nil {
 		// reserved (system) or invalid issuer
 		return false
 	}
+
 	if len(c.issuers) > 0 {
 		return slices.Contains(c.issuers, iss)
 	}
 	// default: any trusted iDp issuer
 	_, ok := c.app.opts.GetClients().GetIDp()[iss]
+
 	return ok
 }
 

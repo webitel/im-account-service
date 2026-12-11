@@ -202,8 +202,8 @@ func (c *Manager) onClusterUpdate(recv *message.Message) (_ error) {
 	case *v1.UpdateContactLinked:
 		{
 			// guest (source) session revoked on the publisher node ; drop local cache
-			session, _ := c.cache.Get(_SessionId(args.GetSource().GetId())).(*model.Authorization)
-			if session != nil {
+			session, ok := c.cache.Get(_SessionId(args.GetSource().GetId())).(*model.Authorization)
+			if ok && session != nil {
 				c.cache.Del(session)
 			}
 		}

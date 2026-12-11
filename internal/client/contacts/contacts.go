@@ -35,7 +35,6 @@ func (c *ContactsClient) DeleteContact(ctx context.Context, in *impb.DeleteConta
 	return c.ContactsClient.DeleteContact(ctx, in, opts...)
 }
 
-
 func (c *ContactsClient) LinkContacts(ctx context.Context, in *impb.LinkContactsRequest, opts ...grpc.CallOption) (*impb.ContactLink, error) {
 	return c.ContactsClient.LinkContacts(ctx, in, opts...)
 }

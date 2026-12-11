@@ -79,6 +79,7 @@ func (e *UpdateDeviceLogout) Proto() *v1.UpdateDeviceLogout {
 func (e *UpdateDeviceLogout) ProtoReflect() protoreflect.Message {
 	return e.Proto().ProtoReflect()
 }
+
 var _ Update = (*UpdateContactLinked)(nil)
 
 func (e *UpdateContactLinked) isUpdate() {}
@@ -92,6 +93,7 @@ func (e *UpdateContactLinked) Proto() *v1.UpdateContactLinked {
 	if e != nil {
 		return (*v1.UpdateContactLinked)(e)
 	}
+
 	return nil
 }
 
