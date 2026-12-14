@@ -858,6 +858,15 @@ func (api *AccountService) GrantTokenForUserIdentity(ctx context.Context, req *v
 		return nil, err
 	}
 
+	// app.clients.grant_types["identity"] allowed ?
+	if !rpc.App.Clients().IsGrantTypeAllowed("identity") {
+		rpc.Error = errors.Unauthorized(errors.Message(
+			"auth: grant type not supported",
+		))
+
+		return rpc, rpc.Error
+	}
+
 	// Verifies given Contact profile
 	// meets relative App constraints
 	err = rpc.App.Clients().NewContact(contact)
