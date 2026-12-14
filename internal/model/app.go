@@ -52,6 +52,7 @@ func NewApplication(input *v1.InputApp) *Application {
 		Account:             nil,                // &impb.Account{},
 		Contacts:            input.GetContacts(),
 		AllowSystemMessages: input.GetAllowSystemMessages(),
+		AllowContacts:       normalizeContactAllowList(input.GetAllowContacts()),
 	}
 	return &Application{
 		opts: config,
