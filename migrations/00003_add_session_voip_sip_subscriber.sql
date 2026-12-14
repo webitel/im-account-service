@@ -28,17 +28,18 @@ COMMENT ON COLUMN im_account.session.sip_expires_at IS 'Device SIP (calls) passw
 -- if the session holds an [access_token], while it is active (not revoked, not expired).
 CREATE VIEW im_account.sip_subscriber AS
 SELECT
-  -- SIP AOR: sip:{username}@{domain}
-  rtrim(translate(encode(uuid_send((s.contact_id).id), 'base64'), '+/', '-_'), '=') AS username
-, lower(d.name)::text AS domain
-  -- SIP auth: {auth_username} ; device
-, s.device_id AS auth_username
+  -- domain.id
+  s.dc
+  -- domain.name
 , lower(d.name)::text AS realm
-, md5(s.device_id || ':' || lower(d.name) || ':' || s.sip_secret) AS ha1
+  -- SIP AOR: sip:{user_id}@{realm}
+, rtrim(translate(encode(uuid_send((s.contact_id).id), 'base64'), '+/', '-_'), '=') AS user_id
+  -- SIP auth: {auth_id} ; device
+, s.device_id AS auth_id
+, md5(s.device_id || ':' || lower(d.name) || ':' || s.sip_secret) AS digest_ha1
   -- References
-, s.dc
+, s.id AS session_id -- im:contact@device
 , (s.contact_id).id AS contact_id
-, s.id AS session_id
 , s.app_id
   -- VoIP PUSH subscription ; NULL - device does not wake up on incoming call
 , s.push_voip
