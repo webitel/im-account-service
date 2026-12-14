@@ -7,8 +7,27 @@ import (
 	"github.com/webitel/im-account-service/internal/errors"
 )
 
-// reserved (system) issuers
-var knownIssuers = []string{
+// GateContactTypes are the text gateway (provider) Contact issuers / types,
+// as issued by the im-providers-service ; see: internal/core/model/gate.go [ParseGateType].
+// These may be messaged, but do NOT support VoIP calls (yet).
+var GateContactTypes = []string{
+	"facebook",
+	"instagram",
+	"whatsapp",
+	"telegram_bot",
+	"telegram_app",
+	"viber",
+	"viber_bm",
+	"custom",
+}
+
+// IsGateContactType reports whether [ctype] is the text gateway (provider) Contact type.
+func IsGateContactType(ctype string) bool {
+	return slices.Contains(GateContactTypes, ctype)
+}
+
+// reserved (system) issuers ; Contact types
+var knownIssuers = append([]string{
 	"user", "contact",
 	"bot", "script", "scheme",
 	"app", "service", "server",
@@ -17,13 +36,33 @@ var knownIssuers = []string{
 	"engine",
 	"workflow", "flow",
 	// gateways
-	"viber",
 	"signal",
-	"webitel",
 	"telegram",
-	"whatsapp",
-	"facebook",
-	"instagram",
+}, GateContactTypes...)
+
+// isReservedIssuer reports whether [issuer] (or Contact type) is reserved ; case-insensitive.
+func isReservedIssuer(issuer string) bool {
+	return slices.ContainsFunc(knownIssuers, func(known string) bool {
+		return strings.EqualFold(known, issuer)
+	})
+}
+
+// ValidateAppIDp validates the [app.clients.iDp] trusted issuers and their Contact types:
+// none of them may be reserved (system) value, e.g. the text gateways [GateContactTypes],
+// so the App Contacts never conflict with the system (well-known) ones.
+func ValidateAppIDp(idp map[string]string) error {
+	for issuer, ctype := range idp {
+		if err := isValidIssuer(issuer); err != nil {
+			return err
+		}
+		if ctype != "" && isReservedIssuer(ctype) {
+			return errors.BadRequest(
+				errors.Status("BAD_ISSUER"),
+				errors.Message("identity: issuer( %s ); contact type( %s ); reserved", issuer, ctype),
+			)
+		}
+	}
+	return nil
 }
 
 func isValidIssuer(issuer string) error {
@@ -51,16 +90,7 @@ func isValidIssuer(issuer string) error {
 		)
 	}
 
-	caseIgnoreMatch := func(known string) bool {
-		return strings.EqualFold(known, issuer)
-	}
-
-	// reserved := true
-	reserved := slices.ContainsFunc(
-		knownIssuers, caseIgnoreMatch,
-	)
-
-	if reserved {
+	if isReservedIssuer(issuer) {
 		return errors.BadRequest(
 			errors.Status("BAD_ISSUER"),
 			errors.Message("identity: issuer( %s ); reserved", issuer),

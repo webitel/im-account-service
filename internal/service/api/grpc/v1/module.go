@@ -10,9 +10,11 @@ var Module = fx.Module(
 	fx.Provide(
 		NewAccountService,
 		NewApplicationService,
+		NewVoipIdentityService,
 	),
 	fx.Invoke(
 		RegisterAccountService,
 		RegisterApplicationService,
+		RegisterVoipIdentityService,
 	),
 )

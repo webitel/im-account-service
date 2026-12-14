@@ -83,10 +83,10 @@ func (expr Text) ToSql() (text string, _ []any, _ error) {
 // }
 
 // CompactSQL formats given SQL text to compact form.
-// - replaces consecutive white-space(s) with single SPACE(' ')
-// - suppress single-line comment(s), started with -- up to [E]nd[o]f[L]ine
-// - suppress multi-line comment(s), enclosed into /* ... */ pairs
-// - transmits literal '..' or ".." sources in their original form
+//  - replaces consecutive white-space(s) with single SPACE(' ')
+//  - suppress single-line comment(s), started with -- up to [E]nd[o]f[L]ine
+//  - suppress multi-line comment(s), enclosed into /* ... */ pairs
+//  - transmits literal '..' or ".." sources in their original form
 // https://www.postgresql.org/docs/current/sql-syntax-lexical.html#SQL-SYNTAX-OPERATORS
 func CompactSQL(text string) string {
 
