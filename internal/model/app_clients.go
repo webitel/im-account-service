@@ -267,6 +267,10 @@ func (c AppClients) NewContact(identity *Contact) error {
 	return nil
 }
 
+func (c AppClients) IsGrantTypeAllowed(typeof string) bool {
+	return typeof != "" && slices.Contains(c.app.opts.GetClients().GetGrantTypes(), typeof)
+}
+
 func (c AppClients) JWTAuthentication() *JWTAuthentication {
 	return c.jwt
 }

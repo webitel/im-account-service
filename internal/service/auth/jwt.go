@@ -90,6 +90,14 @@ func (x JWTokenAuthentication) Authenticate(rpc *service.Context, hint bool) (ac
 		x.App = rpc.App
 	}
 
+	// app.clients.grant_types["jwt"] allowed ?
+	if !x.App.Clients().IsGrantTypeAllowed("jwt") {
+		// JWT authentication mechanism not allowed for this app
+		return true, errors.Unauthorized(errors.Message(
+			"auth: grant type not supported",
+		))
+	}
+
 	// MUST: assertion
 	app := x.App
 	_ = app.ClientId()
