@@ -863,6 +863,7 @@ func (api *AccountService) GrantTokenForUserIdentity(ctx context.Context, req *v
 		rpc.Error = errors.Unauthorized(errors.Message(
 			"auth: grant type not supported",
 		))
+
 		return rpc, rpc.Error
 	}
 
