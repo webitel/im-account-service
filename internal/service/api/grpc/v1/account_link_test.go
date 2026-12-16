@@ -395,9 +395,9 @@ func TestLinkIdentity_Rejected(t *testing.T) {
 		{
 			name: "webitel as source",
 			setup: func(s *linkSetup) {
-				s.guest.IssId = model.WebitelIssuer
-				s.guest.Type = model.WebitelIssuer
-				s.session.Contact.Iss = model.WebitelIssuer
+				s.guest.IssId = model.IssuerWebitel
+				s.guest.Type = model.IssuerWebitel
+				s.session.Contact.Iss = model.IssuerWebitel
 			},
 			code:   codes.PermissionDenied,
 			status: "IDENTITY_LINK_SOURCE_NOT_ALLOWED",

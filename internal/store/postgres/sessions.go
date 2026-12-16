@@ -310,6 +310,21 @@ func (c *SessionStore) Search(req store.ListSessionRequest) (*model.SessionList,
 	// panic("not implemented")         // TODO: Implement
 }
 
+// sqlDeleteSessionQuery deletes the session ; returns deleted id(s).
+var sqlDeleteSessionQuery = pgtypex.CompactSQL(`
+WITH deleted AS
+(
+	DELETE
+	FROM im_account.session
+	WHERE id = @id
+	RETURNING id
+)
+SELECT ARRAY
+(
+	SELECT id FROM deleted
+)
+`)
+
 func (c *SessionStore) Delete(ctx context.Context, sessionId string) error {
 
 	id, err := uuid.Parse(sessionId)
@@ -319,19 +334,7 @@ func (c *SessionStore) Delete(ctx context.Context, sessionId string) error {
 	}
 
 	// PREPARE
-	query, args := `
-	WITH deleted AS
-	(
-		DELETE
-		FROM im_account.session
-		WHERE id = @id
-		RETURNING id
-	)
-	SELECT ARRAY
-	(
-		SELECT id FROM deleted
-	)
-	`, pgx.NamedArgs{
+	query, args := sqlDeleteSessionQuery, pgx.NamedArgs{
 		"id": pgtype.UUID{Bytes: id, Valid: true},
 	}
 
@@ -355,6 +358,59 @@ func (c *SessionStore) Delete(ctx context.Context, sessionId string) error {
 	return nil // CREATED
 }
 
+// sqlCreateSessionQuery creates the session with its [access_token] grant, if any.
+var sqlCreateSessionQuery = pgtypex.CompactSQL(`
+WITH session AS
+(
+	INSERT INTO im_account.session AS w
+	(
+		dc, id, ip, "name"
+	, app_id, device_id, user_agent
+	, contact_id
+	, metadata
+	, created_at
+	)
+	VALUES
+	(
+		@dc, @id, @ip, @name
+	, @app_id, @device_id, @user_agent
+	, @contact_id
+	, @metadata
+	, @created_at
+	)
+	-- ON CONFLICT (device_id, contact_id) DO UPDATE SET --
+	RETURNING *
+)
+, session_token AS
+(
+	INSERT INTO im_account.session_token AS w
+	(
+		id, "scope"
+	, "type", "token", "refresh"
+	, rotated_at, expires_at
+	, revoked_at -- , revoked_by
+	)
+	SELECT
+		c.id, @scope
+	, @token_type, @access_token, @refresh_token
+	, @rotated_at, @expires_at
+	, @revoked_at -- , @revoked_by
+	FROM session c
+	WHERE @access_token::text NOTNULL
+	ON CONFLICT (id) DO UPDATE SET --
+	  scope = @scope
+	, "type" = @token_type
+	, "token" = @access_token
+	, "refresh" = @refresh_token
+	, rotated_at = @rotated_at
+	, expires_at = @expires_at
+	, revoked_at = @revoked_at
+	-- , revoked_by = @revoked_by
+	RETURNING *
+)
+SELECT true FROM session
+`)
+
 func (c *SessionStore) Create(ctx context.Context, session *model.Authorization) error {
 
 	metadata := session.Metadata
@@ -365,57 +421,7 @@ func (c *SessionStore) Create(ctx context.Context, session *model.Authorization)
 		}
 	}
 
-	query, args := `
-	WITH session AS
-	(
-		INSERT INTO im_account.session AS w
-		(
-			dc, id, ip, "name"
-		, app_id, device_id, user_agent
-		, contact_id
-		, metadata
-		, created_at
-		)
-		VALUES
-		(
-			@dc, @id, @ip, @name
-		, @app_id, @device_id, @user_agent
-		, @contact_id
-		, @metadata
-		, @created_at
-		)
-		-- ON CONFLICT (device_id, contact_id) DO UPDATE SET --
-		RETURNING *
-	)
-	, session_token AS
-	(
-		INSERT INTO im_account.session_token AS w
-		(
-			id, "scope"
-		, "type", "token", "refresh"
-		, rotated_at, expires_at
-		, revoked_at -- , revoked_by
-		)
-		SELECT
-			c.id, @scope
-		, @token_type, @access_token, @refresh_token
-		, @rotated_at, @expires_at
-		, @revoked_at -- , @revoked_by
-		FROM session c
-		WHERE @access_token::text NOTNULL
-		ON CONFLICT (id) DO UPDATE SET --
-		  scope = @scope
-		, "type" = @token_type
-		, "token" = @access_token
-		, "refresh" = @refresh_token
-		, rotated_at = @rotated_at
-		, expires_at = @expires_at
-		, revoked_at = @revoked_at
-		-- , revoked_by = @revoked_by
-		RETURNING *
-	)
-	SELECT true FROM session
-	`, pgx.NamedArgs{
+	query, args := sqlCreateSessionQuery, pgx.NamedArgs{
 		"dc":         session.Dc,
 		"id":         session.Id, // UUID
 		"ip":         pgtypex.NetIPValue(session.IP),
@@ -453,6 +459,55 @@ func (c *SessionStore) Create(ctx context.Context, session *model.Authorization)
 	// panic("not implemented") // TODO: Implement
 }
 
+// sqlUpdateSessionQuery updates the session on [re]login: last device info and the [access_token] grant (rotated).
+var sqlUpdateSessionQuery = pgtypex.CompactSQL(`
+WITH session AS
+(
+	UPDATE im_account.session AS w SET
+		ip = @ip
+	, "name" = @name
+	, user_agent = @user_agent
+	, contact_id = @contact_id
+	, metadata = NULLIF(COALESCE(w.metadata, '{}'::jsonb) || COALESCE(@metadata::jsonb, '{}'::jsonb), '{}'::jsonb)
+	  -- SIP credentials survive the [re]login only with the "voip" scope granted to the same contact ;
+	  -- otherwise revoked: the device gets the new secret with the next VoipAccount issued.
+	, sip_secret = CASE WHEN @voip::bool AND (w.contact_id).id = (@contact_id::im_account.refcontact).id
+	                    THEN w.sip_secret END
+	, sip_expires_at = CASE WHEN @voip::bool AND (w.contact_id).id = (@contact_id::im_account.refcontact).id
+	                        THEN w.sip_expires_at END
+	WHERE id = @id AND device_id = @device_id
+	RETURNING *
+)
+, session_token AS
+(
+	INSERT INTO im_account.session_token AS w
+	(
+		id, "scope"
+	, "type", "token", "refresh"
+	, rotated_at, expires_at
+	, revoked_at -- , revoked_by
+	)
+	SELECT
+		c.id, @scope
+	, @token_type, @access_token, @refresh_token
+	, @rotated_at, @expires_at
+	, @revoked_at -- , @revoked_by
+	FROM session c
+	WHERE @access_token::text NOTNULL
+	ON CONFLICT (id) DO UPDATE SET --
+	  scope = @scope
+	, "type" = @token_type
+	, "token" = @access_token
+	, "refresh" = @refresh_token
+	, rotated_at = @rotated_at
+	, expires_at = @expires_at
+	, revoked_at = @revoked_at
+	-- , revoked_by = @revoked_by
+	RETURNING *
+)
+SELECT true FROM session
+`)
+
 func (c *SessionStore) Update(ctx context.Context, session *model.Authorization) error {
 
 	metadata := session.Metadata
@@ -463,57 +518,19 @@ func (c *SessionStore) Update(ctx context.Context, session *model.Authorization)
 		}
 	}
 
-	query, args := `
-	WITH session AS
-	(
-		UPDATE im_account.session AS w SET
-			ip = @ip
-		, "name" = @name
-		, user_agent = @user_agent
-		, contact_id = @contact_id
-		, metadata = NULLIF(COALESCE(w.metadata, '{}'::jsonb) || COALESCE(@metadata::jsonb, '{}'::jsonb), '{}'::jsonb)
-		WHERE id = @id AND device_id = @device_id
-		RETURNING *
-	)
-	, session_token AS
-	(
-		INSERT INTO im_account.session_token AS w
-		(
-			id, "scope"
-		, "type", "token", "refresh"
-		, rotated_at, expires_at
-		, revoked_at -- , revoked_by
-		)
-		SELECT
-			c.id, @scope
-		, @token_type, @access_token, @refresh_token
-		, @rotated_at, @expires_at
-		, @revoked_at -- , @revoked_by
-		FROM session c
-		WHERE @access_token::text NOTNULL
-		ON CONFLICT (id) DO UPDATE SET --
-		  scope = @scope
-		, "type" = @token_type
-		, "token" = @access_token
-		, "refresh" = @refresh_token
-		, rotated_at = @rotated_at
-		, expires_at = @expires_at
-		, revoked_at = @revoked_at
-		-- , revoked_by = @revoked_by
-		RETURNING *
-	)
-	SELECT true FROM session
-	`, pgx.NamedArgs{
+	query, args := sqlUpdateSessionQuery, pgx.NamedArgs{
 		// "dc":         session.Dc,
-		"id":         session.Id, // UUID
-		"ip":         pgtypex.NetIPValue(session.IP),
-		"name":       session.Name,
+		"id":   session.Id, // UUID
+		"ip":   pgtypex.NetIPValue(session.IP),
+		"name": session.Name,
 		// "app_id":     session.AppId,
 		"device_id":  session.Device.Id,
 		"user_agent": session.Device.App.String,
 		"contact_id": (*ContactId)(session.Contact),
 		"metadata":   metadata, // json.Marshal
 		// "created_at": pgtypex.TimestamptzValue(&session.Date),
+		// SIP credentials (VoipAccount) ; keep ?
+		"voip": session.Grant != nil && model.HasScope(session.Grant.Scope, model.ScopeVoip),
 
 		"scope":         session.Grant.Scope, // pgtype.FlatArray[],
 		"token_type":    zeronull.Text(session.Grant.Type),
@@ -646,6 +663,45 @@ func (c *SessionStore) SearchV2(req store.ListSessionRequest) (*model.SessionLis
 	return &res, nil
 }
 
+// sqlRegisterDeviceQuery registers the device PUSH / VoIP PUSH subscription(s) of the session ; creates the session if not yet persisted (JWT).
+var sqlRegisterDeviceQuery = pgtypex.CompactSQL(`
+WITH updated AS
+(
+	UPDATE im_account.session SET
+	  ip = coalesce(@ip, ip)   -- last address
+	, user_agent = @user_agent -- last descriptor
+	, push_token = coalesce(@push_token::jsonb, push_token) -- register ; NULL - keep
+	, push_voip = coalesce(@push_voip::jsonb, push_voip) -- register ; NULL - keep
+	WHERE id = @id -- authorized by internal session.id
+	RETURNING id -- true
+)
+, created AS
+(
+	INSERT INTO im_account.session AS w
+	(
+		dc, ip, "name"
+	, app_id, device_id, user_agent, push_token, push_voip
+	, contact_id
+	-- , metadata
+	, created_at
+	)
+	SELECT
+		@dc, @ip, @name
+	, @app_id, @device_id, @user_agent, @push_token, @push_voip
+	, @contact_id
+	-- , @metadata
+	, @created_at
+	WHERE @id ISNULL
+	ON CONFLICT (device_id, ((contact_id).id))
+	DO NOTHING -- No @session_id is given -but- such ( device + contact ) exists ; hacking ?
+	-- DO UPDATE SET --
+	RETURNING id -- generated
+)
+SELECT
+	(SELECT true FROM updated)
+, (SELECT id FROM created)
+`)
+
 // RegisterDevice PUSH [req.Token] for given session [req.Authorization.Id]
 // If not specified try to create NEW session for ( device + contact ) authorization
 // without [session.token] access grant and register device PUSH [req.Token] for it
@@ -694,43 +750,7 @@ func (c *SessionStore) RegisterDevice(req store.RegisterDeviceRequest) error {
 	// 	RETURNING true
 	// )
 
-	query, args := `
-	WITH updated AS
-	(
-		UPDATE im_account.session SET
-		  ip = coalesce(@ip, ip)   -- last address
-		, user_agent = @user_agent -- last descriptor
-		, push_token = coalesce(@push_token::jsonb, push_token) -- register ; NULL - keep
-		, push_voip = coalesce(@push_voip::jsonb, push_voip) -- register ; NULL - keep
-		WHERE id = @id -- authorized by internal session.id
-		RETURNING id -- true
-	)
-	, created AS
-	(
-		INSERT INTO im_account.session AS w
-		(
-			dc, ip, "name"
-		, app_id, device_id, user_agent, push_token, push_voip
-		, contact_id
-		-- , metadata
-		, created_at
-		)
-		SELECT
-			@dc, @ip, @name
-		, @app_id, @device_id, @user_agent, @push_token, @push_voip
-		, @contact_id
-		-- , @metadata
-		, @created_at
-		WHERE @id ISNULL
-		ON CONFLICT (device_id, ((contact_id).id))
-		DO NOTHING -- No @session_id is given -but- such ( device + contact ) exists ; hacking ?
-		-- DO UPDATE SET --
-		RETURNING id -- generated
-	)
-	SELECT
-		(SELECT true FROM updated)
-	, (SELECT id FROM created)
-	`, pgx.NamedArgs{
+	query, args := sqlRegisterDeviceQuery, pgx.NamedArgs{
 		"dc":         session.Dc,
 		"id":         zeronull.Text(session.Id), // UUID ; NULL
 		"ip":         pgtypex.NetIPValue(session.IP),
@@ -743,7 +763,7 @@ func (c *SessionStore) RegisterDevice(req store.RegisterDeviceRequest) error {
 		"created_at": pgtypex.TimestamptzValue(&session.Date),
 
 		"push_token": jsonbPush, // protojson.Marshal ; NULL - keep
-		"push_voip":  jsonbVoip,  // protojson.Marshal ; NULL - keep
+		"push_voip":  jsonbVoip, // protojson.Marshal ; NULL - keep
 		// "other_uids": ((pgtype.FlatArray[*ContactId])(req.OtherUids)),
 	}
 
@@ -794,6 +814,31 @@ func (c *SessionStore) RegisterDevice(req store.RegisterDeviceRequest) error {
 	return nil
 }
 
+// sqlUnregisterDeviceQuery unregisters the device PUSH / VoIP PUSH subscription(s) of the session, if they match the registered ones.
+var sqlUnregisterDeviceQuery = pgtypex.CompactSQL(`
+WITH auth AS
+(
+	SELECT
+	  ( @push_token::jsonb ISNULL OR NULLIF(push_token, @push_token::jsonb) ISNULL )
+	  AND
+	  ( @push_voip::jsonb ISNULL OR NULLIF(push_voip, @push_voip::jsonb) ISNULL )
+	  AS ok
+	FROM im_account.session
+	WHERE id = @session_id
+)
+, done AS
+(
+	UPDATE im_account.session SET
+	  push_token = CASE WHEN @push_token::jsonb NOTNULL THEN NULL ELSE push_token END
+	, push_voip = CASE WHEN @push_voip::jsonb NOTNULL THEN NULL ELSE push_voip END
+	WHERE id = @session_id AND (SELECT ok FROM auth)
+	-- RETURNING true
+)
+SELECT
+  (SELECT ok FROM auth)
+-- , (SELECT count(*) FROM done)
+`)
+
 func (c *SessionStore) UnregisterDevice(req store.UnregisterDeviceRequest) error {
 
 	session := req.Authorization
@@ -826,32 +871,10 @@ func (c *SessionStore) UnregisterDevice(req store.UnregisterDeviceRequest) error
 
 	// Each given (NOT NULL) subscription MUST match the current registration ;
 	// unregistered (NULL) one is OK (idempotent). Not given (NULL) - keep current.
-	query, args := `
-	WITH auth AS
-	(
-		SELECT
-		  ( @push_token::jsonb ISNULL OR NULLIF(push_token, @push_token::jsonb) ISNULL )
-		  AND
-		  ( @push_voip::jsonb ISNULL OR NULLIF(push_voip, @push_voip::jsonb) ISNULL )
-		  AS ok
-		FROM im_account.session
-		WHERE id = @session_id
-	)
-	, done AS
-	(
-		UPDATE im_account.session SET
-		  push_token = CASE WHEN @push_token::jsonb NOTNULL THEN NULL ELSE push_token END
-		, push_voip = CASE WHEN @push_voip::jsonb NOTNULL THEN NULL ELSE push_voip END
-		WHERE id = @session_id AND (SELECT ok FROM auth)
-		-- RETURNING true
-	)
-	SELECT
-	  (SELECT ok FROM auth)
-	-- , (SELECT count(*) FROM done)
-	`, pgx.NamedArgs{
-		"session_id": sessionId,  // UUID
+	query, args := sqlUnregisterDeviceQuery, pgx.NamedArgs{
+		"session_id": sessionId, // UUID
 		"push_token": jsonbPush, // protojson.Marshal ; NULL - keep
-		"push_voip":  jsonbVoip,  // protojson.Marshal ; NULL - keep
+		"push_voip":  jsonbVoip, // protojson.Marshal ; NULL - keep
 	}
 
 	// PERFORM
@@ -886,6 +909,42 @@ func (c *SessionStore) UnregisterDevice(req store.UnregisterDeviceRequest) error
 	return nil
 }
 
+// sqlSetVoipSecretQuery sets the SIP secret of the session (device) ; creates the session if not yet persisted (JWT).
+var sqlSetVoipSecretQuery = pgtypex.CompactSQL(`
+WITH updated AS
+(
+	UPDATE im_account.session SET
+	  sip_secret = @sip_secret
+	, sip_expires_at = @sip_expires_at
+	WHERE id = @id -- authorized by internal session.id
+	RETURNING id
+)
+, created AS
+(
+	INSERT INTO im_account.session AS w
+	(
+		dc, ip, "name"
+	, app_id, device_id, user_agent
+	, contact_id
+	, created_at
+	, sip_secret, sip_expires_at
+	)
+	SELECT
+		@dc, @ip, @name
+	, @app_id, @device_id, @user_agent
+	, @contact_id
+	, @created_at
+	, @sip_secret, @sip_expires_at
+	WHERE @id ISNULL
+	ON CONFLICT (device_id, ((contact_id).id))
+	DO UPDATE SET -- same ( device + contact ) ; concurrent init
+	  sip_secret = EXCLUDED.sip_secret
+	, sip_expires_at = EXCLUDED.sip_expires_at
+	RETURNING id
+)
+SELECT coalesce((SELECT id FROM updated), (SELECT id FROM created))
+`)
+
 // SetVoipSecret persists the [session.Voip] SIP credentials.
 // Creates the session (device + contact) if not yet persisted.
 func (c *SessionStore) SetVoipSecret(ctx context.Context, session *model.Authorization) error {
@@ -896,40 +955,7 @@ func (c *SessionStore) SetVoipSecret(ctx context.Context, session *model.Authori
 		)
 	}
 
-	query, args := `
-	WITH updated AS
-	(
-		UPDATE im_account.session SET
-		  sip_secret = @sip_secret
-		, sip_expires_at = @sip_expires_at
-		WHERE id = @id -- authorized by internal session.id
-		RETURNING id
-	)
-	, created AS
-	(
-		INSERT INTO im_account.session AS w
-		(
-			dc, ip, "name"
-		, app_id, device_id, user_agent
-		, contact_id
-		, created_at
-		, sip_secret, sip_expires_at
-		)
-		SELECT
-			@dc, @ip, @name
-		, @app_id, @device_id, @user_agent
-		, @contact_id
-		, @created_at
-		, @sip_secret, @sip_expires_at
-		WHERE @id ISNULL
-		ON CONFLICT (device_id, ((contact_id).id))
-		DO UPDATE SET -- same ( device + contact ) ; concurrent init
-		  sip_secret = EXCLUDED.sip_secret
-		, sip_expires_at = EXCLUDED.sip_expires_at
-		RETURNING id
-	)
-	SELECT coalesce((SELECT id FROM updated), (SELECT id FROM created))
-	`, pgx.NamedArgs{
+	query, args := sqlSetVoipSecretQuery, pgx.NamedArgs{
 		"dc":         session.Dc,
 		"id":         zeronull.Text(session.Id), // UUID ; NULL
 		"ip":         pgtypex.NetIPValue(session.IP),

@@ -14,7 +14,6 @@ import (
 )
 
 type Options struct {
-
 	fx.In // FX: Params.(input)
 
 	Logger *slog.Logger
@@ -25,12 +24,11 @@ type Options struct {
 	Sessions store.SessionStore
 	Domains  store.DomainStore
 
-	// Base VoIP / SIP calls settings ; see config.VoipConfig
-	Voip model.VoipSettings
+	// Base VoIP / SIP calls (service) configuration ; see config.VoipConfig
+	Voip model.VoipService
 
 	Webitel  *webitel.Client
 	Contacts cspb.ContactsClient
 
 	Recaptcha recaptcha.Verifier
-
 }

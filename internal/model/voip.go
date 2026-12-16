@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha1"
 	"encoding/base64"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -19,14 +20,21 @@ import (
 // ScopeVoip is the access token scope granting the VoIP / SIP VoipAccount.
 const ScopeVoip = "voip"
 
-// WebitelIssuer is the Contact [iss] of the Webitel users ;
+// HasScope reports whether the granted scope includes want ;
+// exact match: scope tokens are case-sensitive (RFC 6749 §3.3).
+func HasScope(scope []string, want string) bool {
+	return want != "" && slices.Contains(scope, want)
+}
+
+// IssuerWebitel is the Contact [iss] of the Webitel users ;
 // reserved, so never used by the external Contacts.
 // Webitel users have their own SIP settings (devices, extension) and never get the VoipAccount.
-const WebitelIssuer = "webitel"
+const IssuerWebitel = "webitel"
 
-// VoipSettings is the base (service) VoIP / SIP calls configuration.
+// VoipService is the base (service) VoIP / SIP calls configuration.
 // Used unless Application.service.voip is set ; see SelectVoipService.
-type VoipSettings struct {
+type VoipService struct {
+	// Base configuration
 	*adminpb.VoipService
 	// SIP secret (password) lifetime ; see VoipSecret.
 	// Rotated once half of it has elapsed.
@@ -49,19 +57,19 @@ type VoipSecret struct {
 	ExpiresAt time.Time
 }
 
-// Valid reports whether the secret is set and not expired at [now].
-func (s VoipSecret) Valid(now time.Time) bool {
-	return s.Secret != "" && now.Before(s.ExpiresAt)
+// IsValid reports whether the secret is set and not expired [at] time.
+func (s VoipSecret) IsValid(at time.Time) bool {
+	return s.Secret != "" && at.Before(s.ExpiresAt)
 }
 
-// NeedsRotation reports whether a new secret must be issued at [now]:
+// NeedsRotation reports whether a new secret must be issued [at] time:
 // none yet, expired, or less than half of the [ttl] remains.
-func (s VoipSecret) NeedsRotation(now time.Time, ttl time.Duration) bool {
-	return !s.Valid(now) || s.ExpiresAt.Sub(now) < ttl/2
+func (s VoipSecret) NeedsRotation(at time.Time, ttl time.Duration) bool {
+	return !s.IsValid(at) || s.ExpiresAt.Sub(at) < ttl/2
 }
 
-// NewVoipSecret generates a new SIP secret, valid for [ttl] since [now].
-func NewVoipSecret(now time.Time, ttl time.Duration) (VoipSecret, error) {
+// NewVoipSecret generates a new SIP secret, valid for [ttl] since [nbf] (not before) time.
+func NewVoipSecret(nbf time.Time, ttl time.Duration) (VoipSecret, error) {
 	if ttl <= 0 {
 		ttl = DefaultVoipSecretTTL
 	}
@@ -71,16 +79,16 @@ func NewVoipSecret(now time.Time, ttl time.Duration) (VoipSecret, error) {
 	}
 	return VoipSecret{
 		Secret:    base64.RawURLEncoding.EncodeToString(key),
-		ExpiresAt: now.Add(ttl).Truncate(time.Second),
+		ExpiresAt: nbf.Add(ttl).Truncate(time.Second),
 	}, nil
 }
 
-// VoipEnabled reports whether calls settings are enabled to be issued.
-func VoipEnabled(settings *adminpb.VoipService) bool {
-	if settings == nil || settings.GetDisabled() {
+// IsVoipServiceEnabled reports whether calls settings are enabled to be issued.
+func IsVoipServiceEnabled(opts *adminpb.VoipService) bool {
+	if opts == nil || opts.GetDisabled() {
 		return false
 	}
-	return len(settings.GetProxy()) > 0 || settings.GetWsUri() != ""
+	return len(opts.GetProxy()) > 0 || opts.GetWsUri() != ""
 }
 
 // SelectVoipService returns the effective calls settings: the [app] ones, if set,
@@ -106,28 +114,28 @@ func VoipUserId(contactId string) string {
 
 // VoipAccountRequest is the input to issue the session VoipAccount.
 type VoipAccountRequest struct {
-	// Effective calls settings ; see SelectVoipService.
-	Settings *adminpb.VoipService
+	// Current time, for the temporary TURN credentials.
+	Date time.Time
 	// SIP realm (domain) name.
 	Realm string
-	// Contact (internal) identifier ; UUID.
-	ContactId string
-	// Device (session) identifier [X-Webitel-Device].
-	DeviceId string
 	// SIP password of the device (session).
 	Secret string
+	// Device (session) identifier [X-Webitel-Device].
+	DeviceId string
+	// Contact (internal) identifier ; UUID.
+	ContactId string
 	// OPTIONAL. Display name.
 	DisplayName string
-	// Current time, for the temporary TURN credentials.
-	Now time.Time
+	// Effective service configuration ; see SelectVoipService.
+	Service *adminpb.VoipService
 }
 
 // NewVoipAccount issues the session VoipAccount for the given request.
 // Returns nil if calls are not enabled or the request is not complete.
 func NewVoipAccount(req VoipAccountRequest) *authpb.VoipAccount {
 
-	settings := req.Settings
-	if !VoipEnabled(settings) {
+	srv := req.Service
+	if !IsVoipServiceEnabled(srv) {
 		return nil
 	}
 
@@ -138,19 +146,19 @@ func NewVoipAccount(req VoipAccountRequest) *authpb.VoipAccount {
 	}
 
 	account := &authpb.VoipAccount{
-		Proxy:       append([]string(nil), settings.GetProxy()...),
+		Proxy:       append([]string(nil), srv.GetProxy()...),
 		Realm:       realm,
 		UserId:      userId,
 		AuthId:      req.DeviceId,
 		Secret:      req.Secret,
-		Video:       settings.GetVideo().GetValue(),
-		WsUri:       settings.GetWsUri(),
+		Video:       srv.GetVideo().GetValue(),
+		WsUri:       srv.GetWsUri(),
 		DisplayName: req.DisplayName,
-		Registrar:   settings.GetRegistrar(),
-		Expires:     settings.GetExpires(),
+		Registrar:   srv.GetRegistrar(),
+		Expires:     srv.GetExpires(),
 	}
 
-	for _, ice := range settings.GetIceServers() {
+	for _, ice := range srv.GetIceServers() {
 		if len(ice.GetUrls()) == 0 {
 			continue
 		}
@@ -166,7 +174,7 @@ func NewVoipAccount(req VoipAccountRequest) *authpb.VoipAccount {
 			if ttl <= 0 {
 				ttl = DefaultTURNCredentialsTTL
 			}
-			expiresAt := req.Now.Add(ttl).Unix()
+			expiresAt := req.Date.Add(ttl).Unix()
 			server.Username, server.Credential = TURNCredentials(
 				creds.Secret, req.DeviceId, expiresAt,
 			)
@@ -175,7 +183,7 @@ func NewVoipAccount(req VoipAccountRequest) *authpb.VoipAccount {
 		account.IceServers = append(account.IceServers, server)
 	}
 
-	if media := settings.GetMedia(); media != nil {
+	if media := srv.GetMedia(); media != nil {
 		account.Media = &authpb.VoipMedia{
 			Srtp:   authpb.SRTPMode(media.GetSrtp()),
 			Codecs: append([]string(nil), media.GetCodecs()...),

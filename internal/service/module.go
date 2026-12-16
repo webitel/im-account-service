@@ -40,8 +40,8 @@ var Module = fx.Module(
 				Timeout: cfg.Recaptcha.Timeout,
 			})
 		},
-		func(cfg *config.Config) model.VoipSettings {
-			return voipSettingsFromConfig(&cfg.Voip)
+		func(cfg *config.Config) model.VoipService {
+			return voipServiceFromConfig(&cfg.Voip)
 		},
 		New,
 	),

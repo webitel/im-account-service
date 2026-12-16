@@ -33,7 +33,7 @@ func TestVoipContactRow_Contact(t *testing.T) {
 		check func(t *testing.T, c *voippb.Contact)
 	}{
 		{"webitel", with(func(e *voipContactRow) {
-			e.Iss, e.UserId, e.UserFound, e.UserExtension, e.UserContactId = model.WebitelIssuer, 7, true, "1000", 9
+			e.Iss, e.UserId, e.UserFound, e.UserExtension, e.UserContactId = model.IssuerWebitel, 7, true, "1000", 9
 			e.PushOriginate = true
 		}), "1000", 0, func(t *testing.T, c *voippb.Contact) {
 			w := c.GetWebitel()
@@ -42,16 +42,16 @@ func TestVoipContactRow_Contact(t *testing.T) {
 			}
 		}},
 		{"webitel dnd", with(func(e *voipContactRow) {
-			e.Iss, e.UserFound, e.UserExtension, e.UserDND = model.WebitelIssuer, true, "1000", true
+			e.Iss, e.UserFound, e.UserExtension, e.UserDND = model.IssuerWebitel, true, "1000", true
 		}), "1000", model.SipStatusTemporarilyUnavailable, nil},
 		{"webitel no ext", with(func(e *voipContactRow) {
-			e.Iss, e.UserFound = model.WebitelIssuer, true
+			e.Iss, e.UserFound = model.IssuerWebitel, true
 		}), "", model.SipStatusNotFound, nil},
 		{"webitel deleted", with(func(e *voipContactRow) {
-			e.Iss, e.UserFound, e.UserExtension, e.UserDeleted = model.WebitelIssuer, true, "1000", true
+			e.Iss, e.UserFound, e.UserExtension, e.UserDeleted = model.IssuerWebitel, true, "1000", true
 		}), "1000", model.SipStatusNotFound, nil},
 		{"webitel not found", with(func(e *voipContactRow) {
-			e.Iss = model.WebitelIssuer
+			e.Iss = model.IssuerWebitel
 		}), "", model.SipStatusNotFound, nil},
 		{"bot", with(func(e *voipContactRow) {
 			e.Type, e.IsBot, e.BotVoipId, e.BotVoipFound = ContactTypeBot, true, 5, true
@@ -134,7 +134,7 @@ func TestVoipContactRow_Contact_WebitelByIssuer(t *testing.T) {
 	if c := rec.contact(); c.GetUser() == nil || c.GetStatus() != nil {
 		t.Errorf("iss!=webitel, type=webitel: want user OK ; got %v", c)
 	}
-	rec = &voipContactRow{Id: uuid.New(), Iss: model.WebitelIssuer, Type: "internal", UserFound: true, UserExtension: "1000"}
+	rec = &voipContactRow{Id: uuid.New(), Iss: model.IssuerWebitel, Type: "internal", UserFound: true, UserExtension: "1000"}
 	if c := rec.contact(); c.GetWebitel() == nil || c.GetId() != "1000" {
 		t.Errorf("iss=webitel, type=internal: want webitel ; got %v", c)
 	}

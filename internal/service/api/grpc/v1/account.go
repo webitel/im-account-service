@@ -5,7 +5,6 @@ import (
 	"context"
 	"log/slog"
 	"net"
-	"strings"
 
 	"github.com/google/uuid"
 	// v1 "github.com/webitel/im-account-service/gen/auth/v1"
@@ -379,15 +378,10 @@ func (api *AccountService) RegisterDevice(ctx context.Context, req *v1.RegisterD
 	}
 
 	if req.GetVoip() != nil {
-		// Calls are supported ONLY for the external Contacts:
-		// session [access_token] grant or external (App) JWT authorization.
-		// Webitel users have their own SIP settings ; no SIP account here.
-		if rpc.Session == nil || rpc.Session.Contact == nil ||
-			strings.EqualFold(rpc.Session.Contact.Iss, model.WebitelIssuer) {
-			return nil, errors.BadRequest(
-				errors.Status("VOIP_NOT_SUPPORTED"),
-				errors.Message("register: VoIP PUSH not supported for this authorization"),
-			)
+		// VoIP PUSH (incoming calls) ; same rules as the VoipAccount (Authorization.voip):
+		// [access_token] with "voip" scope or App JWT, calls enabled ; never Webitel users.
+		if err = api.Service.VoipServiceAllowed(rpc); err != nil {
+			return nil, err
 		}
 		if err = checkPushServiceClient(pushClient, req.GetVoip()); err != nil {
 			return nil, err

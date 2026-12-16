@@ -28,13 +28,13 @@ func NewVoipContactStore(dbo *postgres.DB) *VoipContactStore {
 
 var _ store.VoipContactStore = (*VoipContactStore)(nil)
 
-// BotVoipFlowIdOption is the bot Contact [metadata] key of the assigned voice flow schema id.
+// botVoipFlowIdOption is the bot Contact [metadata] key of the assigned voice flow schema id.
 // FIXME: interim storage ; the bots settings storage is yet to be decided.
-const BotVoipFlowIdOption = "__voip_flow_id__"
+const botVoipFlowIdOption = "__voip_flow_id__"
 
 // NOTE: no foreign keys between the related schemas,
 // so each reference is validated (resolved) separately: [ref] -> found ?
-var searchVoipContactSQL = pgtypex.CompactSQL(`
+var sqlSearchVoipContactQuery = pgtypex.CompactSQL(`
 SELECT
   c.domain_id
 , lower(d.name)::text
@@ -67,7 +67,7 @@ SELECT
        AND nullif(s.props->>'pn-rpid', '') NOTNULL
        AND now() at time zone 'UTC' < s.expires
   )
-  WHEN NOT coalesce(c.is_bot, false) AND c.issuer_id != '` + model.WebitelIssuer + `' THEN EXISTS(
+  WHEN NOT coalesce(c.is_bot, false) AND c.issuer_id != '` + model.IssuerWebitel + `' THEN EXISTS(
     -- [im] user ; active session (device) with VoIP PUSH registration and SIP credentials issued
     SELECT 1 FROM im_account.session s
       LEFT JOIN im_account.session_token t ON t.id = s.id -- [1:1] ; NULL - external (JWT) authorization
@@ -77,6 +77,7 @@ SELECT
        AND s.sip_secret NOTNULL
        AND CASE WHEN t.id NOTNULL -- [access_token] active ?
                 THEN t.revoked_at ISNULL AND (t.expires_at ISNULL OR t.expires_at > now())
+                 AND '` + model.ScopeVoip + `'::name = ANY(t.scope) -- case-sensitive (RFC 6749)
                 ELSE s.sip_expires_at > now() -- [JWT] ; renewed on each authorization
             END
   )
@@ -89,11 +90,11 @@ LEFT JOIN LATERAL ( -- convert relative value(s) ; valid ?
     ( CASE WHEN c.application_id ~* '^[\da-f]{8}(-?[\da-f]{4}){3}-?[\da-f]{12}$'
            THEN c.application_id END
     )::uuid AS app_id
-  , ( CASE WHEN c.issuer_id = '` + model.WebitelIssuer + `' AND c.subject_id ~ '^\d{1,18}$'
+  , ( CASE WHEN c.issuer_id = '` + model.IssuerWebitel + `' AND c.subject_id ~ '^\d{1,18}$'
            THEN c.subject_id END
     )::int8 AS user_id
-  , ( CASE WHEN c.is_bot AND c.metadata->>'` + BotVoipFlowIdOption + `' ~ '^\d{1,18}$'
-           THEN c.metadata->>'` + BotVoipFlowIdOption + `' END
+  , ( CASE WHEN c.is_bot AND c.metadata->>'` + botVoipFlowIdOption + `' ~ '^\d{1,18}$'
+           THEN c.metadata->>'` + botVoipFlowIdOption + `' END
     )::int8 AS bot_voip_id
 ) ref ON true
 LEFT JOIN im_account.app app ON app.id = ref.app_id AND app.dc = c.domain_id
@@ -141,7 +142,7 @@ func (c *VoipContactStore) SearchVoipContacts(req store.SearchVoipContactRequest
 	}
 	// endregion: filter(s)
 
-	query := searchVoipContactSQL
+	query := sqlSearchVoipContactQuery
 	if len(where) > 0 {
 		query += " WHERE " + strings.Join(where, " AND ")
 	}
@@ -250,7 +251,7 @@ func (e *voipContactRow) contact() *model.VoipContact {
 	}
 
 	switch {
-	case e.Iss == model.WebitelIssuer:
+	case e.Iss == model.IssuerWebitel:
 		// Webitel user ; routed by the extension
 		res.Id = e.UserExtension
 		res.Identity = &voippb.Contact_Webitel{Webitel: &voippb.WebitelIdentity{

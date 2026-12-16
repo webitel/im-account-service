@@ -9,15 +9,16 @@ import (
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
 	"github.com/webitel/im-account-service/config"
+	"github.com/webitel/im-account-service/internal/errors"
 	"github.com/webitel/im-account-service/internal/model"
 	adminpb "github.com/webitel/im-account-service/proto/gen/im/service/admin/v1"
 	authpb "github.com/webitel/im-account-service/proto/gen/im/service/auth/v1"
 )
 
-// voipSettingsFromConfig converts the base (service) calls configuration.
-func voipSettingsFromConfig(conf *config.VoipConfig) model.VoipSettings {
+// voipServiceFromConfig converts the base (service) calls configuration.
+func voipServiceFromConfig(conf *config.VoipConfig) model.VoipService {
 
-	settings := &adminpb.VoipService{
+	srv := &adminpb.VoipService{
 		Proxy:     nonEmpty(conf.Proxy),
 		Registrar: conf.Registrar,
 		Expires:   conf.Expires,
@@ -26,7 +27,7 @@ func voipSettingsFromConfig(conf *config.VoipConfig) model.VoipSettings {
 	}
 
 	if stun := nonEmpty(conf.STUN); len(stun) > 0 {
-		settings.IceServers = append(settings.IceServers, &adminpb.VoipIceServer{
+		srv.IceServers = append(srv.IceServers, &adminpb.VoipIceServer{
 			Urls: stun,
 		})
 	}
@@ -40,7 +41,7 @@ func voipSettingsFromConfig(conf *config.VoipConfig) model.VoipSettings {
 				Secret: []byte(conf.TURNSecret),
 			}
 		}
-		settings.IceServers = append(settings.IceServers, server)
+		srv.IceServers = append(srv.IceServers, server)
 	}
 
 	media := &adminpb.VoipMediaConfig{
@@ -64,10 +65,10 @@ func voipSettingsFromConfig(conf *config.VoipConfig) model.VoipSettings {
 	}
 	if media.Srtp != adminpb.VoipSRTPMode_VOIP_SRTP_MODE_UNSPECIFIED ||
 		len(media.Keying) > 0 || len(media.Codecs) > 0 {
-		settings.Media = media
+		srv.Media = media
 	}
 
-	return model.VoipSettings{VoipService: settings, SecretTTL: conf.SecretTTL}
+	return model.VoipService{VoipService: srv, SecretTTL: conf.SecretTTL}
 }
 
 // nonEmpty returns trimmed non-empty values.
@@ -94,46 +95,82 @@ func (c *Manager) GetDomainName(ctx context.Context, dc int64) (string, error) {
 	return name, nil
 }
 
-// GetVoipAccount issues the VoIP / SIP VoipAccount for the [rpc] session Authorization.
+// VoipServiceAllowed reports whether the [rpc] authorization may use VoIP / SIP calls:
+// get the VoipAccount (Authorization.voip) and register the VoIP PUSH (RegisterDevice.voip).
 //
-// Issued ONLY for the external Contacts, authorized either by:
+// Allowed ONLY for the external Contact (device) session, authorized either by:
 //   - the [access_token] issued by THIS service, having the "voip" scope granted ;
-//   - the external (App) JWT ; calls enabled for the App are enough.
+//   - the external (App) JWT ; has no scope, so the App calls configuration decides.
 //
-// Webitel users never get one: they have their own SIP settings.
+// And calls are enabled (the App or base service configuration).
+// Webitel users never: they have their own SIP settings.
 //
-// Issues (rotates) the SIP secret of the session (device) when needed,
-// creating the session if not yet persisted (JWT).
-// Returns nil (no error) if not applicable or calls are disabled.
-func (c *Manager) GetVoipAccount(rpc *Context) (*authpb.VoipAccount, error) {
+// Returns nil if allowed ; otherwise the Forbidden reason.
+func (c *Manager) VoipServiceAllowed(rpc *Context) error {
 
 	session := rpc.Session
 	if session == nil || session.Device.Id == "" ||
 		session.Contact == nil || session.Contact.Id == "" ||
-		strings.EqualFold(session.Contact.Iss, model.WebitelIssuer) {
+		// [NOTE]: case-insensitive on purpose, though issuers are case-sensitive (RFC 7519):
+		// a deny check, so folding only rejects more, never grants ; see model.isReservedIssuer
+		strings.EqualFold(session.Contact.Iss, model.IssuerWebitel) {
 		// NOT an external Contact (device) session ; e.g.: Webitel user
-		return nil, nil
+		return errors.Forbidden(
+			errors.Status("VOIP_NOT_SUPPORTED"),
+			errors.Message("voip: not supported for this authorization"),
+		)
 	}
 
 	if grant := session.Grant; grant != nil {
 		// [access_token] ; "voip" scope REQUIRED
-		if !hasScope(grant.Scope, model.ScopeVoip) {
-			return nil, nil
+		if !model.HasScope(grant.Scope, model.ScopeVoip) {
+			return errors.Forbidden(
+				errors.Status("VOIP_SCOPE_REQUIRED"),
+				errors.Message("voip: scope required"),
+			)
 		}
 	} else if rpc.App == nil {
 		// external JWT ; App REQUIRED
-		return nil, nil
+		return errors.Forbidden(
+			errors.Status("VOIP_NOT_SUPPORTED"),
+			errors.Message("voip: not supported for this authorization"),
+		)
 	}
 
+	if !model.IsVoipServiceEnabled(c.appVoipService(rpc)) {
+		return errors.Forbidden(
+			errors.Status("VOIP_DISABLED"),
+			errors.Message("voip: calls disabled"),
+		)
+	}
+
+	return nil
+}
+
+// appVoipService selects the calls configuration: the App, if any, over the base (service) one.
+func (c *Manager) appVoipService(rpc *Context) *adminpb.VoipService {
 	var appVoip *adminpb.VoipService
 	if app := rpc.App; app != nil {
 		appVoip = app.Proto().GetService().GetVoip()
 	}
+	return model.SelectVoipService(c.opts.Voip.VoipService, appVoip)
+}
 
-	settings := model.SelectVoipService(c.opts.Voip.VoipService, appVoip)
-	if !model.VoipEnabled(settings) {
+// GetVoipAccount issues the VoIP / SIP VoipAccount for the [rpc] session Authorization.
+//
+// Issued ONLY if [VoipServiceAllowed].
+//
+// Issues (rotates) the SIP secret of the session (device) when needed,
+// creating the session if not yet persisted (JWT).
+// Returns nil (no error) if not allowed.
+func (c *Manager) GetVoipAccount(rpc *Context) (*authpb.VoipAccount, error) {
+
+	if c.VoipServiceAllowed(rpc) != nil {
 		return nil, nil
 	}
+
+	session := rpc.Session
+	service := c.appVoipService(rpc)
 
 	realm, err := c.GetDomainName(rpc.Context, session.Dc)
 	if err != nil {
@@ -169,21 +206,12 @@ func (c *Manager) GetVoipAccount(rpc *Context) (*authpb.VoipAccount, error) {
 	}
 
 	return model.NewVoipAccount(model.VoipAccountRequest{
-		Settings:    settings,
+		Date:        now,
 		Realm:       realm,
-		ContactId:   session.Contact.Id,
-		DeviceId:    session.Device.Id,
 		Secret:      session.Voip.Secret,
+		DeviceId:    session.Device.Id,
+		ContactId:   session.Contact.Id,
 		DisplayName: displayName,
-		Now:         now,
+		Service:     service,
 	}), nil
-}
-
-func hasScope(scope []string, want string) bool {
-	for _, s := range scope {
-		if strings.EqualFold(strings.TrimSpace(s), want) {
-			return true
-		}
-	}
-	return false
 }

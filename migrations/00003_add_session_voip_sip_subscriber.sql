@@ -25,7 +25,9 @@ COMMENT ON COLUMN im_account.session.sip_expires_at IS 'Device SIP (calls) passw
 -- issued by THIS service or by the external (App) JWT, having the SIP secret issued.
 -- Webitel users and gateway (provider) contacts never get one.
 -- Row exists while the SIP secret is not expired and,
--- if the session holds an [access_token], while it is active (not revoked, not expired).
+-- if the session holds an [access_token], while it is active (not revoked, not expired)
+-- and has the "voip" scope granted. The external (JWT) authorization has no scope:
+-- the App calls configuration decides (VoipAccount).
 CREATE VIEW im_account.sip_subscriber AS
 SELECT
   -- domain.id
@@ -50,7 +52,11 @@ LEFT JOIN im_account.session_token t ON t.id = s.id -- [1:1] ; NULL - external (
 WHERE (s.contact_id).id NOTNULL
   AND s.sip_secret NOTNULL
   AND s.sip_expires_at > now()
-  AND (t.id ISNULL OR (t.revoked_at ISNULL AND (t.expires_at ISNULL OR t.expires_at > now())))
+  AND (t.id ISNULL OR (
+        t.revoked_at ISNULL AND (t.expires_at ISNULL OR t.expires_at > now())
+        -- [access_token] "voip" scope granted ; case-sensitive (RFC 6749 §3.3)
+    AND 'voip'::name = ANY(t.scope)
+  ))
 ;
 
 COMMENT ON VIEW im_account.sip_subscriber IS 'SIP subscribers (devices) of the IM external Contacts ; OpenSIPS auth_db';

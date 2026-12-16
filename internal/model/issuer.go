@@ -41,6 +41,10 @@ var knownIssuers = append([]string{
 }, GateContactTypes...)
 
 // isReservedIssuer reports whether [issuer] (or Contact type) is reserved ; case-insensitive.
+//
+// [NOTE]: issuers are compared case-sensitive (RFC 7519 §2: StringOrURI, no canonicalization),
+// so is the Contact lookup (match). This is a deny list, not a match: folding the case only rejects more,
+// e.g. "Webitel" or "BOT", that look like the system ones ; it never grants anything.
 func isReservedIssuer(issuer string) bool {
 	return slices.ContainsFunc(knownIssuers, func(known string) bool {
 		return strings.EqualFold(known, issuer)

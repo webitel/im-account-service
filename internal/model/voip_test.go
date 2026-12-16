@@ -57,7 +57,7 @@ func TestSelectVoipService(t *testing.T) {
 		t.Errorf("SelectVoipService(base, app) = %v, want app as is", got)
 	}
 
-	if got := SelectVoipService(base, &adminpb.VoipService{Disabled: true}); VoipEnabled(got) {
+	if got := SelectVoipService(base, &adminpb.VoipService{Disabled: true}); IsVoipServiceEnabled(got) {
 		t.Errorf("SelectVoipService(base, disabled) = %v, want disabled", got)
 	}
 	if got := SelectVoipService(nil, app); got != app {
@@ -65,7 +65,7 @@ func TestSelectVoipService(t *testing.T) {
 	}
 }
 
-func TestVoipEnabled(t *testing.T) {
+func TestIsVoipServiceEnabled(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		in   *adminpb.VoipService
@@ -77,8 +77,8 @@ func TestVoipEnabled(t *testing.T) {
 		{"ws_uri", &adminpb.VoipService{WsUri: "wss://x"}, true},
 		{"disabled", &adminpb.VoipService{Disabled: true, Proxy: []string{"sip:x"}}, false},
 	} {
-		if got := VoipEnabled(tc.in); got != tc.want {
-			t.Errorf("VoipEnabled(%s) = %v, want %v", tc.name, got, tc.want)
+		if got := IsVoipServiceEnabled(tc.in); got != tc.want {
+			t.Errorf("IsVoipServiceEnabled(%s) = %v, want %v", tc.name, got, tc.want)
 		}
 	}
 }
@@ -98,7 +98,7 @@ func TestTURNCredentials(t *testing.T) {
 
 func TestNewVoipAccount(t *testing.T) {
 	now := time.Unix(1700000000, 0)
-	settings := &adminpb.VoipService{
+	opts := &adminpb.VoipService{
 		Proxy:     []string{"sip:sip.example.org:5061;transport=tls;lr"},
 		Registrar: "sip:example.org;transport=tls",
 		Expires:   600,
@@ -125,13 +125,13 @@ func TestNewVoipAccount(t *testing.T) {
 	}
 
 	got := NewVoipAccount(VoipAccountRequest{
-		Settings:    settings,
+		Date:        now,
 		Realm:       " Demo.Example.ORG ",
-		ContactId:   "00010203-0405-0607-0809-0a0b0c0d0e0f",
-		DeviceId:    "device-1",
 		Secret:      "sip-secret",
+		DeviceId:    "device-1",
+		ContactId:   "00010203-0405-0607-0809-0a0b0c0d0e0f",
 		DisplayName: "John Doe",
-		Now:         now,
+		Service:     opts,
 	})
 
 	turnUser, turnPass := TURNCredentials([]byte("north"), "device-1", now.Unix()+3600)
@@ -167,11 +167,11 @@ func TestNewVoipAccount(t *testing.T) {
 
 	// incomplete / disabled
 	for name, req := range map[string]VoipAccountRequest{
-		"disabled":   {Settings: &adminpb.VoipService{}, Realm: "r", ContactId: "00010203-0405-0607-0809-0a0b0c0d0e0f", DeviceId: "d", Secret: "s"},
-		"no realm":   {Settings: settings, ContactId: "00010203-0405-0607-0809-0a0b0c0d0e0f", DeviceId: "d", Secret: "s"},
-		"no device":  {Settings: settings, Realm: "r", ContactId: "00010203-0405-0607-0809-0a0b0c0d0e0f", Secret: "s"},
-		"no contact": {Settings: settings, Realm: "r", DeviceId: "d", Secret: "s"},
-		"no secret":  {Settings: settings, Realm: "r", ContactId: "00010203-0405-0607-0809-0a0b0c0d0e0f", DeviceId: "d"},
+		"disabled":   {Service: &adminpb.VoipService{}, Realm: "r", ContactId: "00010203-0405-0607-0809-0a0b0c0d0e0f", DeviceId: "d", Secret: "s"},
+		"no realm":   {Service: opts, ContactId: "00010203-0405-0607-0809-0a0b0c0d0e0f", DeviceId: "d", Secret: "s"},
+		"no device":  {Service: opts, Realm: "r", ContactId: "00010203-0405-0607-0809-0a0b0c0d0e0f", Secret: "s"},
+		"no contact": {Service: opts, Realm: "r", DeviceId: "d", Secret: "s"},
+		"no secret":  {Service: opts, Realm: "r", ContactId: "00010203-0405-0607-0809-0a0b0c0d0e0f", DeviceId: "d"},
 	} {
 		if got := NewVoipAccount(req); got != nil {
 			t.Errorf("NewVoipAccount(%s) = %v, want nil", name, got)

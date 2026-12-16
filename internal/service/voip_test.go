@@ -9,13 +9,14 @@ import (
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
 	"github.com/webitel/im-account-service/config"
+	"github.com/webitel/im-account-service/internal/errors"
 	"github.com/webitel/im-account-service/internal/model"
 	"github.com/webitel/im-account-service/internal/store"
 	adminpb "github.com/webitel/im-account-service/proto/gen/im/service/admin/v1"
 )
 
-func TestVoipSettingsFromConfig(t *testing.T) {
-	got := voipSettingsFromConfig(&config.VoipConfig{
+func TestVoipServiceFromConfig(t *testing.T) {
+	got := voipServiceFromConfig(&config.VoipConfig{
 		Proxy:      []string{" sip:sip.example.org:5061;transport=tls;lr ", ""},
 		WsURI:      "wss://sip.example.org/ws",
 		Video:      true,
@@ -49,21 +50,24 @@ func TestVoipSettingsFromConfig(t *testing.T) {
 		},
 	}
 	if !proto.Equal(got.VoipService, want) {
-		t.Errorf("voipSettingsFromConfig() =\n%v\nwant\n%v", got.VoipService, want)
+		t.Errorf("voipServiceFromConfig() =\n%v\nwant\n%v", got.VoipService, want)
 	}
 
-	empty := voipSettingsFromConfig(&config.VoipConfig{})
+	empty := voipServiceFromConfig(&config.VoipConfig{})
 	if empty.GetMedia() != nil || len(empty.GetIceServers()) != 0 {
-		t.Errorf("voipSettingsFromConfig(empty) = %v", empty.VoipService)
+		t.Errorf("voipServiceFromConfig(empty) = %v", empty.VoipService)
 	}
 }
 
 func TestHasScope(t *testing.T) {
-	if !hasScope([]string{"chat", " Voip "}, "voip") {
-		t.Error("hasScope(voip) = false")
+	if !model.HasScope([]string{"chat", "voip"}, "voip") {
+		t.Error("HasScope(voip) = false")
 	}
-	if hasScope([]string{"chat"}, "voip") || hasScope(nil, "voip") {
-		t.Error("hasScope(no voip) = true")
+	// case-sensitive, no trimming (RFC 6749 §3.3)
+	for _, scope := range [][]string{nil, {"chat"}, {"VoIP"}, {" voip "}} {
+		if model.HasScope(scope, "voip") {
+			t.Errorf("HasScope(%q, voip) = true", scope)
+		}
 	}
 }
 
@@ -94,7 +98,7 @@ func TestGetVoipAccount(t *testing.T) {
 		return &Manager{opts: Options{
 			Sessions: sessions,
 			Domains:  fakeDomains{name: "demo.example.org"},
-			Voip:     model.VoipSettings{VoipService: base, SecretTTL: ttl},
+			Voip:     model.VoipService{VoipService: base, SecretTTL: ttl},
 		}}
 	}
 	newApp := func(voip *adminpb.VoipService) *model.Application {
@@ -173,7 +177,7 @@ func TestGetVoipAccount(t *testing.T) {
 	})
 
 	t.Run("Webitel user", func(t *testing.T) {
-		webitel := &model.ContactId{Dc: 1, Id: contact.Id, Iss: model.WebitelIssuer, Sub: "10"}
+		webitel := &model.ContactId{Dc: 1, Id: contact.Id, Iss: model.IssuerWebitel, Sub: "10"}
 		session := &model.Authorization{Dc: 1, Device: model.Device{Id: "device-1"}, Contact: webitel}
 		if account, _ := newManager(&fakeSessions{}).GetVoipAccount(newRPC(session, newApp(nil))); account != nil {
 			t.Errorf("GetVoipAccount() = %v ; want nil", account)
@@ -186,4 +190,51 @@ func TestGetVoipAccount(t *testing.T) {
 			t.Errorf("GetVoipAccount() = %v ; want nil", account)
 		}
 	})
+}
+
+func TestVoipServiceAllowed(t *testing.T) {
+	contact := &model.ContactId{Dc: 1, Id: "00010203-0405-0607-0809-0a0b0c0d0e0f", Iss: "https://idp.example.org", Sub: "u1"}
+	device := model.Device{Id: "device-1"}
+	enabled := &adminpb.VoipService{Proxy: []string{"sip:sip.example.org"}}
+
+	c := &Manager{opts: Options{Voip: model.VoipService{VoipService: enabled}}}
+	newApp := func(voip *adminpb.VoipService) *model.Application {
+		return model.NewApplication(&adminpb.InputApp{Dc: 1, Service: &adminpb.AppService{Voip: voip}})
+	}
+	token := func(scope ...string) *model.AccessToken {
+		return &model.AccessToken{Token: "t", Scope: scope}
+	}
+
+	tests := []struct {
+		name    string
+		session *model.Authorization
+		app     *model.Application
+		status  string // "" - allowed
+	}{
+		{"access_token with voip scope", &model.Authorization{Device: device, Contact: contact, Grant: token("chat", "voip")}, newApp(nil), ""},
+		{"access_token with VOIP scope ; case-sensitive", &model.Authorization{Device: device, Contact: contact, Grant: token("VOIP")}, newApp(nil), "VOIP_SCOPE_REQUIRED"},
+		{"access_token without voip scope", &model.Authorization{Device: device, Contact: contact, Grant: token("chat")}, newApp(nil), "VOIP_SCOPE_REQUIRED"},
+		{"access_token ; calls disabled for the App", &model.Authorization{Device: device, Contact: contact, Grant: token("voip")}, newApp(&adminpb.VoipService{Disabled: true}), "VOIP_DISABLED"},
+		{"App JWT", &model.Authorization{Device: device, Contact: contact}, newApp(nil), ""},
+		{"App JWT ; calls disabled for the App", &model.Authorization{Device: device, Contact: contact}, newApp(&adminpb.VoipService{Disabled: true}), "VOIP_DISABLED"},
+		{"no App, no access_token", &model.Authorization{Device: device, Contact: contact}, nil, "VOIP_NOT_SUPPORTED"},
+		{"Webitel user", &model.Authorization{Device: device, Contact: &model.ContactId{Dc: 1, Id: contact.Id, Iss: "Webitel", Sub: "10"}, Grant: token("voip")}, newApp(nil), "VOIP_NOT_SUPPORTED"},
+		{"no device", &model.Authorization{Contact: contact, Grant: token("voip")}, newApp(nil), "VOIP_NOT_SUPPORTED"},
+		{"no session", nil, newApp(nil), "VOIP_NOT_SUPPORTED"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := c.VoipServiceAllowed(&Context{Context: context.Background(), App: tc.app, Session: tc.session})
+			if tc.status == "" {
+				if err != nil {
+					t.Fatalf("VoipServiceAllowed() = %v ; want allowed", err)
+				}
+				return
+			}
+			e, ok := errors.FromError(err)
+			if !ok || e.Code != 403 || e.Status != tc.status {
+				t.Fatalf("VoipServiceAllowed() = %v ; want 403 %s", err, tc.status)
+			}
+		})
+	}
 }

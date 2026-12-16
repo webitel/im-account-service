@@ -12,7 +12,7 @@ import (
 	"github.com/webitel/im-account-service/internal/model"
 	"github.com/webitel/im-account-service/internal/service"
 	"github.com/webitel/im-account-service/internal/service/auth"
-	"github.com/webitel/im-account-service/proto/gen/im/service/auth/v1"
+	authpb "github.com/webitel/im-account-service/proto/gen/im/service/auth/v1"
 	contactpb "github.com/webitel/im-account-service/proto/gen/im/service/contact/v1"
 )
 
@@ -295,8 +295,8 @@ func checkIdentityLink(scheme *model.IdentityLink, rpc, guest *service.Context) 
 
 	// guest MUST be an end-user, NOT a bot or Webitel user
 	if source.IsBot ||
-		strings.EqualFold(source.Iss, model.WebitelIssuer) ||
-		strings.EqualFold(source.Type, model.WebitelIssuer) {
+		strings.EqualFold(source.Iss, model.IssuerWebitel) ||
+		strings.EqualFold(source.Type, model.IssuerWebitel) {
 		return ErrIdentityLinkSource
 	}
 
