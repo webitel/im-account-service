@@ -22,6 +22,10 @@ func ValidateInputApp(input *v1.InputApp) error {
 		return err
 	}
 
+	if err := ValidateAppPushService(input.GetService().GetPushService()); err != nil {
+		return err
+	}
+
 	return ValidateVoipService(input.GetService().GetVoip())
 }
 
