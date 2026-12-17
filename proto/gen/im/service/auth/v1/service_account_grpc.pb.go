@@ -26,6 +26,7 @@ const (
 	Account_RegisterDevice_FullMethodName    = "/webitel.im.service.auth.v1.Account/RegisterDevice"
 	Account_UnregisterDevice_FullMethodName  = "/webitel.im.service.auth.v1.Account/UnregisterDevice"
 	Account_GetAuthorizations_FullMethodName = "/webitel.im.service.auth.v1.Account/GetAuthorizations"
+	Account_GetWebPushKey_FullMethodName     = "/webitel.im.service.auth.v1.Account/GetWebPushKey"
 )
 
 // AccountClient is the client API for Account service.
@@ -49,6 +50,8 @@ type AccountClient interface {
 	// Get logged-in session(s)
 	// https://core.telegram.org/method/account.getAuthorizations
 	GetAuthorizations(ctx context.Context, in *GetAuthorizationRequest, opts ...grpc.CallOption) (*AuthorizationList, error)
+	// Public VAPID key of the caller's application for direct web push.
+	GetWebPushKey(ctx context.Context, in *GetWebPushKeyRequest, opts ...grpc.CallOption) (*GetWebPushKeyResponse, error)
 }
 
 type accountClient struct {
@@ -129,6 +132,16 @@ func (c *accountClient) GetAuthorizations(ctx context.Context, in *GetAuthorizat
 	return out, nil
 }
 
+func (c *accountClient) GetWebPushKey(ctx context.Context, in *GetWebPushKeyRequest, opts ...grpc.CallOption) (*GetWebPushKeyResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetWebPushKeyResponse)
+	err := c.cc.Invoke(ctx, Account_GetWebPushKey_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // AccountServer is the server API for Account service.
 // All implementations must embed UnimplementedAccountServer
 // for forward compatibility.
@@ -150,6 +163,8 @@ type AccountServer interface {
 	// Get logged-in session(s)
 	// https://core.telegram.org/method/account.getAuthorizations
 	GetAuthorizations(context.Context, *GetAuthorizationRequest) (*AuthorizationList, error)
+	// Public VAPID key of the caller's application for direct web push.
+	GetWebPushKey(context.Context, *GetWebPushKeyRequest) (*GetWebPushKeyResponse, error)
 	mustEmbedUnimplementedAccountServer()
 }
 
@@ -180,6 +195,9 @@ func (UnimplementedAccountServer) UnregisterDevice(context.Context, *UnregisterD
 }
 func (UnimplementedAccountServer) GetAuthorizations(context.Context, *GetAuthorizationRequest) (*AuthorizationList, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetAuthorizations not implemented")
+}
+func (UnimplementedAccountServer) GetWebPushKey(context.Context, *GetWebPushKeyRequest) (*GetWebPushKeyResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetWebPushKey not implemented")
 }
 func (UnimplementedAccountServer) mustEmbedUnimplementedAccountServer() {}
 func (UnimplementedAccountServer) testEmbeddedByValue()                 {}
@@ -328,6 +346,24 @@ func _Account_GetAuthorizations_Handler(srv interface{}, ctx context.Context, de
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Account_GetWebPushKey_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetWebPushKeyRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AccountServer).GetWebPushKey(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Account_GetWebPushKey_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AccountServer).GetWebPushKey(ctx, req.(*GetWebPushKeyRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // Account_ServiceDesc is the grpc.ServiceDesc for Account service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -362,6 +398,10 @@ var Account_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetAuthorizations",
 			Handler:    _Account_GetAuthorizations_Handler,
+		},
+		{
+			MethodName: "GetWebPushKey",
+			Handler:    _Account_GetWebPushKey_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},
