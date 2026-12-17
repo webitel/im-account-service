@@ -157,7 +157,7 @@ type Contact struct {
 	Dc int64 `protobuf:"varint,1,opt,name=dc,proto3" json:"dc,omitempty"`
 	// SIP.user to route the call to ; callee_id_number:
 	// - [webitel] user : extension ;
-	// - [user], [bot]  : base64url(im-contact.id) ; the requested AOR user.
+	// - [user], [bot]  : the requested AOR user.
 	Id string `protobuf:"bytes,2,opt,name=id,proto3" json:"id,omitempty"`
 	// SIP.display_name ; callee_id_name
 	Name string `protobuf:"bytes,3,opt,name=name,proto3" json:"name,omitempty"`
