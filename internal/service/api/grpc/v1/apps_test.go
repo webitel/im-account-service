@@ -46,7 +46,7 @@ func TestSearchApps_MasksSecrets(t *testing.T) {
 		Service: &impb.AppService{
 			Secret: "service-secret",
 			PushService: &impb.PUSHServiceClient{
-				Web: &impb.PushWebServiceClient{Token: []byte("push-token")},
+				Web: &impb.PushWebProxyClient{Token: []byte("push-token")},
 			},
 		},
 	})

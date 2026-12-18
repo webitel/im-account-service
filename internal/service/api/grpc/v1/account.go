@@ -325,7 +325,8 @@ func (api *AccountService) RegisterDevice(ctx context.Context, req *v1.RegisterD
 				errors.Message("register: VoIP.(token) required"),
 			)
 		}
-		if voip.GetWeb() != nil {
+
+		if voip.GetWeb() != nil || voip.GetWebProxyToken() != "" {
 			return nil, errors.BadRequest(
 				errors.Status("VOIP_TOKEN_INVALID"),
 				errors.Message("register: VoIP.(web) PUSH not supported"),
@@ -1291,6 +1292,8 @@ func isValidPushToken(sub *v1.PUSHSubscription) bool {
 		return (regtoken.Apn != "")
 	case *v1.PUSHSubscription_Web:
 		return (regtoken.Web.GetEndpoint() != "")
+	case *v1.PUSHSubscription_WebProxyToken:
+		return (regtoken.WebProxyToken != "")
 	}
 	return false
 }
@@ -1317,6 +1320,13 @@ func checkPushServiceClient(pushClient *adminpb.PUSHServiceClient, sub *v1.PUSHS
 		}
 	case *v1.PUSHSubscription_Web:
 		// TODO
+	case *v1.PUSHSubscription_WebProxyToken:
+		if pushClient.GetWeb().GetProxy() == "" {
+			return errors.BadRequest(
+				errors.Status("NO_WEB_PROXY_SERVICE"),
+				errors.Message("register: no [app.service.push.web.proxy] client configuration"),
+			)
+		}
 	}
 	return nil
 }
