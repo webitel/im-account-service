@@ -29,8 +29,8 @@ type Authorization struct {
 	Current bool
 	// Grant an [access_token] for this session Authorization
 	Grant *AccessToken
-	// SIP (calls) credentials of the session (device) ; see VoipSecret.
-	Voip VoipSecret
+	// SIP (calls) credentials of the session (device) ; see VoipCredentials.
+	Voip VoipCredentials
 }
 
 type SessionList = Dataset[Authorization]

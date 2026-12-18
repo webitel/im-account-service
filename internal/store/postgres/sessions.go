@@ -83,7 +83,9 @@ func (c *SessionStore) Search(req store.ListSessionRequest) (*model.SessionList,
 	, a.contact_id
 	, a.metadata
 	, a.created_at
-	, a.sip_secret, a.sip_expires_at
+	-----------------------------
+	, v.auth_id, v.secret
+	, v.issued_at, v.expires_at
 	-----------------------------
 	, z.type, z.token, z.refresh, z.scope
 	, z.rotated_at, z.expires_at
@@ -93,6 +95,7 @@ func (c *SessionStore) Search(req store.ListSessionRequest) (*model.SessionList,
 	-----------------------------
 	FROM im_account.session a
 	LEFT JOIN im_account.session_token z ON a.id = z.id -- [1:1]
+	LEFT JOIN im_account.session_voip v ON a.id = v.id -- [1:1] ; SIP credentials
 	-- LEFT JOIN im_account.device c ON a.device_id = c.id -- [1:1]
 	`, pgx.NamedArgs{}
 
@@ -218,9 +221,14 @@ func (c *SessionStore) Search(req store.ListSessionRequest) (*model.SessionList,
 			// created_at
 			func(row *model.Authorization) any { return (*zeronull.Timestamptz)(&row.Date) },
 			// func(row *model.Authorization) any { dst := &row.Date; return pgtypex.ScanTimestamptz(&dst) },
-			// sip_secret
+			// ------------------------------------------------------------------------------------ //
+			// voip.auth_id
+			func(row *model.Authorization) any { return (*zeronull.Text)(&row.Voip.AuthId) },
+			// voip.secret
 			func(row *model.Authorization) any { return (*zeronull.Text)(&row.Voip.Secret) },
-			// sip_expires_at
+			// voip.issued_at
+			func(row *model.Authorization) any { return (*zeronull.Timestamptz)(&row.Voip.IssuedAt) },
+			// voip.expires_at
 			func(row *model.Authorization) any { return (*zeronull.Timestamptz)(&row.Voip.ExpiresAt) },
 			// ------------------------------------------------------------------------------------ //
 			// grant.type
@@ -461,7 +469,14 @@ func (c *SessionStore) Create(ctx context.Context, session *model.Authorization)
 
 // sqlUpdateSessionQuery updates the session on [re]login: last device info and the [access_token] grant (rotated).
 var sqlUpdateSessionQuery = pgtypex.CompactSQL(`
-WITH session AS
+WITH prev AS
+(
+	-- the session as it was, before the UPDATE below ; same statement snapshot
+	SELECT id, contact_id
+	FROM im_account.session
+	WHERE id = @id AND device_id = @device_id
+)
+, session AS
 (
 	UPDATE im_account.session AS w SET
 		ip = @ip
@@ -469,14 +484,18 @@ WITH session AS
 	, user_agent = @user_agent
 	, contact_id = @contact_id
 	, metadata = NULLIF(COALESCE(w.metadata, '{}'::jsonb) || COALESCE(@metadata::jsonb, '{}'::jsonb), '{}'::jsonb)
-	  -- SIP credentials survive the [re]login only with the "voip" scope granted to the same contact ;
-	  -- otherwise revoked: the device gets the new secret with the next VoipAccount issued.
-	, sip_secret = CASE WHEN @voip::bool AND (w.contact_id).id = (@contact_id::im_account.refcontact).id
-	                    THEN w.sip_secret END
-	, sip_expires_at = CASE WHEN @voip::bool AND (w.contact_id).id = (@contact_id::im_account.refcontact).id
-	                        THEN w.sip_expires_at END
 	WHERE id = @id AND device_id = @device_id
 	RETURNING *
+)
+, session_voip AS
+(
+	-- SIP credentials survive the [re]login only with the "voip" scope granted to the same contact ;
+	-- otherwise revoked: the device gets the new ones with the next VoipAccount issued.
+	DELETE FROM im_account.session_voip AS v
+	USING prev
+	WHERE v.id = prev.id
+	  AND NOT coalesce( @voip::bool AND (prev.contact_id).id = (@contact_id::im_account.refcontact).id, false )
+	RETURNING v.id
 )
 , session_token AS
 (
@@ -909,15 +928,12 @@ func (c *SessionStore) UnregisterDevice(req store.UnregisterDeviceRequest) error
 	return nil
 }
 
-// sqlSetVoipSecretQuery sets the SIP secret of the session (device) ; creates the session if not yet persisted (JWT).
-var sqlSetVoipSecretQuery = pgtypex.CompactSQL(`
-WITH updated AS
+// sqlSetVoipCredentialsQuery sets the SIP credentials of the session (device) ; creates the session if not yet persisted (JWT).
+var sqlSetVoipCredentialsQuery = pgtypex.CompactSQL(`
+WITH found AS
 (
-	UPDATE im_account.session SET
-	  sip_secret = @sip_secret
-	, sip_expires_at = @sip_expires_at
+	SELECT id FROM im_account.session
 	WHERE id = @id -- authorized by internal session.id
-	RETURNING id
 )
 , created AS
 (
@@ -927,27 +943,47 @@ WITH updated AS
 	, app_id, device_id, user_agent
 	, contact_id
 	, created_at
-	, sip_secret, sip_expires_at
 	)
 	SELECT
 		@dc, @ip, @name
 	, @app_id, @device_id, @user_agent
 	, @contact_id
 	, @created_at
-	, @sip_secret, @sip_expires_at
 	WHERE @id ISNULL
 	ON CONFLICT (device_id, ((contact_id).id))
-	DO UPDATE SET -- same ( device + contact ) ; concurrent init
-	  sip_secret = EXCLUDED.sip_secret
-	, sip_expires_at = EXCLUDED.sip_expires_at
+	DO UPDATE SET -- same ( device + contact ) ; concurrent init ; RETURNING the existing one
+	  device_id = EXCLUDED.device_id
 	RETURNING id
 )
-SELECT coalesce((SELECT id FROM updated), (SELECT id FROM created))
+, session_voip AS
+(
+	-- [1:1] ; issue -or- rotate
+	INSERT INTO im_account.session_voip AS v
+	(
+		id, auth_id, secret
+	, issued_at, expires_at
+	)
+	SELECT
+		e.id, @auth_id, @secret
+	, coalesce(@issued_at, now()), @expires_at
+	FROM (
+		SELECT id FROM found
+		UNION ALL
+		SELECT id FROM created
+	) e
+	ON CONFLICT (id) DO UPDATE SET
+	  auth_id = EXCLUDED.auth_id
+	, secret = EXCLUDED.secret
+	, issued_at = EXCLUDED.issued_at
+	, expires_at = EXCLUDED.expires_at
+	RETURNING v.id
+)
+SELECT (SELECT id FROM session_voip)
 `)
 
-// SetVoipSecret persists the [session.Voip] SIP credentials.
+// SetVoipCredentials persists the [session.Voip] SIP credentials.
 // Creates the session (device + contact) if not yet persisted.
-func (c *SessionStore) SetVoipSecret(ctx context.Context, session *model.Authorization) error {
+func (c *SessionStore) SetVoipCredentials(ctx context.Context, session *model.Authorization) error {
 
 	if session == nil || session.Device.Id == "" || session.Contact == nil {
 		return errors.BadRequest(
@@ -955,7 +991,7 @@ func (c *SessionStore) SetVoipSecret(ctx context.Context, session *model.Authori
 		)
 	}
 
-	query, args := sqlSetVoipSecretQuery, pgx.NamedArgs{
+	query, args := sqlSetVoipCredentialsQuery, pgx.NamedArgs{
 		"dc":         session.Dc,
 		"id":         zeronull.Text(session.Id), // UUID ; NULL
 		"ip":         pgtypex.NetIPValue(session.IP),
@@ -966,8 +1002,10 @@ func (c *SessionStore) SetVoipSecret(ctx context.Context, session *model.Authori
 		"contact_id": (*ContactId)(session.Contact),
 		"created_at": pgtypex.TimestamptzValue(&session.Date),
 
-		"sip_secret":     session.Voip.Secret,
-		"sip_expires_at": session.Voip.ExpiresAt,
+		"auth_id":    session.Voip.AuthId,
+		"secret":     session.Voip.Secret,
+		"issued_at":  pgtypex.TimestamptzValue(&session.Voip.IssuedAt),
+		"expires_at": session.Voip.ExpiresAt,
 	}
 
 	var id pgtype.Text

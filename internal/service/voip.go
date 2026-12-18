@@ -160,7 +160,7 @@ func (c *Manager) appVoipService(rpc *Context) *adminpb.VoipService {
 //
 // Issued ONLY if [VoipServiceAllowed].
 //
-// Issues (rotates) the SIP secret of the session (device) when needed,
+// Issues (rotates) the SIP credentials of the session (device) when needed,
 // creating the session if not yet persisted (JWT).
 // Returns nil (no error) if not allowed.
 func (c *Manager) GetVoipAccount(rpc *Context) (*authpb.VoipAccount, error) {
@@ -180,20 +180,20 @@ func (c *Manager) GetVoipAccount(rpc *Context) (*authpb.VoipAccount, error) {
 		return nil, nil // unknown domain
 	}
 
-	// SIP secret (password) ; issue / rotate
+	// SIP credentials (auth_id + secret) ; issue / rotate
 	now := rpc.Date
 	if now.IsZero() {
 		now = time.Now()
 	}
-	ttl := cmp.Or(c.opts.Voip.SecretTTL, model.DefaultVoipSecretTTL)
+	ttl := cmp.Or(c.opts.Voip.SecretTTL, model.DefaultVoipCredentialsTTL)
 	if session.Voip.NeedsRotation(now, ttl) {
-		secret, err := model.NewVoipSecret(now, ttl)
+		secret, err := model.NewVoipCredentials(now, ttl)
 		if err != nil {
 			return nil, err
 		}
 		prev := session.Voip
 		session.Voip = secret
-		err = c.opts.Sessions.SetVoipSecret(rpc.Context, session)
+		err = c.opts.Sessions.SetVoipCredentials(rpc.Context, session)
 		if err != nil {
 			session.Voip = prev
 			return nil, err
@@ -208,8 +208,8 @@ func (c *Manager) GetVoipAccount(rpc *Context) (*authpb.VoipAccount, error) {
 	return model.NewVoipAccount(model.VoipAccountRequest{
 		Date:        now,
 		Realm:       realm,
+		AuthId:      session.Voip.AuthId,
 		Secret:      session.Voip.Secret,
-		DeviceId:    session.Device.Id,
 		ContactId:   session.Contact.Id,
 		DisplayName: displayName,
 		Service:     service,

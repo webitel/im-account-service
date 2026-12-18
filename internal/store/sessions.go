@@ -16,10 +16,10 @@ type SessionStore interface {
 	RegisterDevice(RegisterDeviceRequest) error
 	UnregisterDevice(UnregisterDeviceRequest) error
 
-	// SetVoipSecret persists the [session.Voip] SIP credentials.
+	// SetVoipCredentials persists the [session.Voip] SIP credentials.
 	// Creates the session (device + contact) if not yet persisted (no [session.Id]),
 	// e.g. external (JWT) authorization ; binds the generated [session.Id].
-	SetVoipSecret(ctx context.Context, session *model.Authorization) error
+	SetVoipCredentials(ctx context.Context, session *model.Authorization) error
 
 }
 

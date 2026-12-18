@@ -127,19 +127,19 @@ func TestNewVoipAccount(t *testing.T) {
 	got := NewVoipAccount(VoipAccountRequest{
 		Date:        now,
 		Realm:       " Demo.Example.ORG ",
+		AuthId:      "sip-auth-id",
 		Secret:      "sip-secret",
-		DeviceId:    "device-1",
 		ContactId:   "00010203-0405-0607-0809-0a0b0c0d0e0f",
 		DisplayName: "John Doe",
 		Service:     opts,
 	})
 
-	turnUser, turnPass := TURNCredentials([]byte("north"), "device-1", now.Unix()+3600)
+	turnUser, turnPass := TURNCredentials([]byte("north"), "sip-auth-id", now.Unix()+3600)
 	want := &authpb.VoipAccount{
 		Proxy:       []string{"sip:sip.example.org:5061;transport=tls;lr"},
 		Realm:       "demo.example.org",
 		UserId:      "AAECAwQFBgcICQoLDA0ODw",
-		AuthId:      "device-1",
+		AuthId:      "sip-auth-id",
 		Secret:      "sip-secret",
 		Video:       true,
 		DisplayName: "John Doe",
@@ -167,11 +167,11 @@ func TestNewVoipAccount(t *testing.T) {
 
 	// incomplete / disabled
 	for name, req := range map[string]VoipAccountRequest{
-		"disabled":   {Service: &adminpb.VoipService{}, Realm: "r", ContactId: "00010203-0405-0607-0809-0a0b0c0d0e0f", DeviceId: "d", Secret: "s"},
-		"no realm":   {Service: opts, ContactId: "00010203-0405-0607-0809-0a0b0c0d0e0f", DeviceId: "d", Secret: "s"},
-		"no device":  {Service: opts, Realm: "r", ContactId: "00010203-0405-0607-0809-0a0b0c0d0e0f", Secret: "s"},
-		"no contact": {Service: opts, Realm: "r", DeviceId: "d", Secret: "s"},
-		"no secret":  {Service: opts, Realm: "r", ContactId: "00010203-0405-0607-0809-0a0b0c0d0e0f", DeviceId: "d"},
+		"disabled":   {Service: &adminpb.VoipService{}, Realm: "r", ContactId: "00010203-0405-0607-0809-0a0b0c0d0e0f", AuthId: "d", Secret: "s"},
+		"no realm":   {Service: opts, ContactId: "00010203-0405-0607-0809-0a0b0c0d0e0f", AuthId: "d", Secret: "s"},
+		"no auth id": {Service: opts, Realm: "r", ContactId: "00010203-0405-0607-0809-0a0b0c0d0e0f", Secret: "s"},
+		"no contact": {Service: opts, Realm: "r", AuthId: "d", Secret: "s"},
+		"no secret":  {Service: opts, Realm: "r", ContactId: "00010203-0405-0607-0809-0a0b0c0d0e0f", AuthId: "d"},
 	} {
 		if got := NewVoipAccount(req); got != nil {
 			t.Errorf("NewVoipAccount(%s) = %v, want nil", name, got)
@@ -232,34 +232,41 @@ func TestValidateVoipService(t *testing.T) {
 	}
 }
 
-func TestVoipSecret(t *testing.T) {
+func TestVoipCredentials(t *testing.T) {
 	now := time.Unix(1700000000, 0)
 	ttl := 48 * time.Hour
 
-	secret, err := NewVoipSecret(now, ttl)
+	secret, err := NewVoipCredentials(now, ttl)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(secret.Secret) != 43 || strings.ContainsAny(secret.Secret, "+/=") {
-		t.Errorf("NewVoipSecret().Secret = %q ; want 43 url-safe chars", secret.Secret)
+		t.Errorf("NewVoipCredentials().Secret = %q ; want 43 url-safe chars", secret.Secret)
+	}
+	if len(secret.AuthId) != 22 || strings.ContainsAny(secret.AuthId, "+/=") {
+		t.Errorf("NewVoipCredentials().AuthId = %q ; want 22 url-safe chars", secret.AuthId)
+	}
+	if !secret.IssuedAt.Equal(now) {
+		t.Errorf("NewVoipCredentials().IssuedAt = %v, want %v", secret.IssuedAt, now)
 	}
 	if !secret.ExpiresAt.Equal(now.Add(ttl)) {
-		t.Errorf("NewVoipSecret().ExpiresAt = %v, want %v", secret.ExpiresAt, now.Add(ttl))
+		t.Errorf("NewVoipCredentials().ExpiresAt = %v, want %v", secret.ExpiresAt, now.Add(ttl))
 	}
-	if other, _ := NewVoipSecret(now, ttl); other.Secret == secret.Secret {
-		t.Error("NewVoipSecret() must be random")
+	if other, _ := NewVoipCredentials(now, ttl); other.Secret == secret.Secret || other.AuthId == secret.AuthId {
+		t.Error("NewVoipCredentials() must be random")
 	}
-	if def, _ := NewVoipSecret(now, 0); !def.ExpiresAt.Equal(now.Add(DefaultVoipSecretTTL)) {
-		t.Errorf("NewVoipSecret(ttl=0).ExpiresAt = %v, want default TTL", def.ExpiresAt)
+	if def, _ := NewVoipCredentials(now, 0); !def.ExpiresAt.Equal(now.Add(DefaultVoipCredentialsTTL)) {
+		t.Errorf("NewVoipCredentials(ttl=0).ExpiresAt = %v, want default TTL", def.ExpiresAt)
 	}
 
 	for _, tc := range []struct {
 		name string
-		in   VoipSecret
+		in   VoipCredentials
 		at   time.Time
 		want bool
 	}{
-		{"none", VoipSecret{}, now, true},
+		{"none", VoipCredentials{}, now, true},
+		{"no auth id", VoipCredentials{Secret: secret.Secret, ExpiresAt: secret.ExpiresAt}, now, true},
 		{"fresh", secret, now, false},
 		{"before half", secret, now.Add(ttl/2 - time.Second), false},
 		{"after half ; daily", secret, now.Add(ttl/2 + time.Second), true},

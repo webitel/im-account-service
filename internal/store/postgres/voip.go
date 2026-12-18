@@ -7,9 +7,12 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgtype/zeronull"
 	"google.golang.org/genproto/googleapis/rpc/status"
 
 	"github.com/webitel/im-account-service/infra/postgres"
+	"github.com/webitel/im-account-service/internal/errors"
 	"github.com/webitel/im-account-service/internal/model"
 	"github.com/webitel/im-account-service/internal/store"
 	"github.com/webitel/im-account-service/internal/store/postgres/pgtypex"
@@ -44,9 +47,7 @@ SELECT
 , c.type
 , coalesce(c.name, '')
 , c.username
-, coalesce(c.application_id, '')
 , coalesce(c.is_bot, false)
-, (app.id NOTNULL)
   -- [webitel] user --
 , coalesce(ref.user_id, 0)
 , (usr.id NOTNULL)
@@ -68,40 +69,135 @@ SELECT
        AND now() at time zone 'UTC' < s.expires
   )
   WHEN NOT coalesce(c.is_bot, false) AND c.issuer_id != '` + model.IssuerWebitel + `' THEN EXISTS(
-    -- [im] user ; active session (device) with VoIP PUSH registration and SIP credentials issued
+    -- [im] user ; active session (device) with VoIP PUSH registration and SIP credentials issued ;
+    -- NOT im_account.sip_subscriber: the [access_token] session credentials may be expired,
+    -- the device woken up gets the new ones with the next VoipAccount issued (Inspect)
     SELECT 1 FROM im_account.session s
+      JOIN im_account.session_voip v USING (id) -- [1:1] ; SIP credentials issued
       LEFT JOIN im_account.session_token t ON t.id = s.id -- [1:1] ; NULL - external (JWT) authorization
      WHERE (s.contact_id).id = c.id
        AND s.dc = c.domain_id
        AND s.push_voip NOTNULL AND s.push_voip != 'null'::jsonb
-       AND s.sip_secret NOTNULL
+       AND (@app::uuid ISNULL OR s.app_id = @app::uuid) -- [VIA] the App requested, if any
        AND CASE WHEN t.id NOTNULL -- [access_token] active ?
                 THEN t.revoked_at ISNULL AND (t.expires_at ISNULL OR t.expires_at > now())
                  AND '` + model.ScopeVoip + `'::name = ANY(t.scope) -- case-sensitive (RFC 6749)
-                ELSE s.sip_expires_at > now() -- [JWT] ; renewed on each authorization
+                ELSE v.expires_at > now() -- [JWT] ; renewed on each authorization
             END
   )
   ELSE false
   END
+  -- [from] caller party ; call policy --
+, (caller.id NOTNULL)
+, coalesce(cs.alive, false)
+, (caller.id NOTNULL AND caller.id = c.id)
+, coalesce(caller.is_bot, false)
+, coalesce(caller.issuer_id, '')
+, (caller.id NOTNULL AND caller.id != c.id AND EXISTS(
+    -- [direct] chat with each other ; NOT deleted (left) by either side ;
+    -- as im-thread-service resolves the direct thread [ToPeerID] does
+    SELECT 1 FROM im_thread.thread t
+      JOIN im_thread.thread_dialog a ON a.thread_id = t.id AND a.member_id = caller.id AND a.deleted_at ISNULL
+      JOIN im_thread.thread_dialog b ON b.thread_id = t.id AND b.member_id = c.id AND b.deleted_at ISNULL
+     WHERE t.domain_id = c.domain_id
+       AND t.kind = 1 -- direct
+       AND NOT EXISTS( -- absorbed by the contact merge ; read-only
+         SELECT 1 FROM im_thread.thread_merge m WHERE m.absorbed_thread_id = t.id
+       )
+  ))
 FROM im_contact.contact c
 JOIN directory.wbt_domain d ON d.dc = c.domain_id
 LEFT JOIN LATERAL ( -- convert relative value(s) ; valid ?
   SELECT
-    ( CASE WHEN c.application_id ~* '^[\da-f]{8}(-?[\da-f]{4}){3}-?[\da-f]{12}$'
-           THEN c.application_id END
-    )::uuid AS app_id
-  , ( CASE WHEN c.issuer_id = '` + model.IssuerWebitel + `' AND c.subject_id ~ '^\d{1,18}$'
+    ( CASE WHEN c.issuer_id = '` + model.IssuerWebitel + `' AND c.subject_id ~ '^\d{1,18}$'
            THEN c.subject_id END
     )::int8 AS user_id
   , ( CASE WHEN c.is_bot AND c.metadata->>'` + botVoipFlowIdOption + `' ~ '^\d{1,18}$'
            THEN c.metadata->>'` + botVoipFlowIdOption + `' END
     )::int8 AS bot_voip_id
 ) ref ON true
-LEFT JOIN im_account.app app ON app.id = ref.app_id AND app.dc = c.domain_id
 LEFT JOIN directory.wbt_user usr ON usr.id = ref.user_id AND usr.dc = c.domain_id
 LEFT JOIN directory.wbt_user_status uss ON uss.user_id = usr.id
 LEFT JOIN flow.acr_routing_scheme bot_voip ON bot_voip.id = ref.bot_voip_id AND bot_voip.domain_id = c.domain_id AND bot_voip.type = 'voice'
+LEFT JOIN LATERAL ( -- [from] caller session ; IM end-User device
+  SELECT (s.contact_id).id AS contact_id
+       , EXISTS( -- alive: SIP credentials issued and NOT expired, token NOT revoked, "voip" scope ..
+           SELECT 1 FROM im_account.sip_subscriber v WHERE v.session_id = s.id
+         ) AS alive
+    FROM im_account.session s
+   WHERE s.id = @from_session::uuid
+     AND s.dc = c.domain_id
+) cs ON true
+LEFT JOIN im_contact.contact caller ON caller.domain_id = c.domain_id
+  AND caller.id = CASE WHEN @from_session::uuid NOTNULL THEN cs.contact_id ELSE @from_contact::uuid END
 `)
+
+// voipPeer is the [store.InputPeer] identity, parsed ; either [sessionId] -or- [contactId].
+type voipPeer struct {
+	contactId uuid.UUID // contact.id
+	sessionId uuid.UUID // session.id ; IM end-User device
+}
+
+// isZero reports whether the peer is NOT given.
+func (c voipPeer) isZero() bool {
+	return c.sessionId == uuid.Nil && c.contactId == uuid.Nil
+}
+
+// voipPeerOf parses the [store.InputPeer] identifiers of the request [field] ; nil - NOT given:
+//   - session : UUID ;
+//   - contact : UUID -or- base64url(UUID), the SIP AOR user ; see [model.ParseVoipUserId] ;
+//   - user    : the contact ; [store.InputPeerUser.App] NOT resolved (yet).
+//
+// Invalid - (400) Bad Request: "voip: {field}.{option} invalid".
+func voipPeerOf(field string, input store.InputPeer) (caller voipPeer, err error) {
+	invalid := func(option string) error {
+		return errors.BadRequest(
+			errors.Status("BAD_REQUEST"),
+			errors.Message("voip: %s.%s invalid", field, option),
+		)
+	}
+	var ok bool
+	switch peer := input.(type) {
+	case nil:
+		// NOT given
+	case store.InputPeerSessionId:
+		caller.sessionId, err = uuid.Parse(strings.TrimSpace(string(peer)))
+		if err != nil || caller.sessionId == uuid.Nil {
+			return voipPeer{}, invalid("session_id")
+		}
+	case store.InputPeerContactId:
+		if caller.contactId, ok = model.ParseVoipUserId(string(peer)); !ok {
+			return voipPeer{}, invalid("id")
+		}
+	case store.InputPeerUser:
+		// the contact ; TODO: [App]
+		if caller.contactId, ok = model.ParseVoipUserId(peer.Id); !ok {
+			return voipPeer{}, invalid("user.id")
+		}
+	default:
+		return voipPeer{}, errors.Internal(
+			errors.Message("voip: %s %T not supported", field, input),
+		)
+	}
+	return caller, nil
+}
+
+// voipContactIds parses the requested [To] contact identifiers:
+// UUID -or- base64url(UUID), the SIP AOR user ; see [model.ParseVoipUserId].
+// Invalid are skipped (never found) ; duplicates removed, order kept.
+func voipContactIds(input []string) []uuid.UUID {
+	ids := make([]uuid.UUID, 0, len(input))
+	seen := make(map[uuid.UUID]bool, len(input))
+	for _, user := range input {
+		id, ok := model.ParseVoipUserId(user)
+		if !ok || seen[id] {
+			continue // invalid AOR user ; never found
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	return ids
+}
 
 // SearchVoipContacts implements [store.VoipContactStore].
 func (c *VoipContactStore) SearchVoipContacts(req store.SearchVoipContactRequest) (*model.Dataset[model.VoipContact], error) {
@@ -111,6 +207,29 @@ func (c *VoipContactStore) SearchVoipContacts(req store.SearchVoipContactRequest
 		args  = pgx.NamedArgs{}
 		limit = req.Size
 	)
+
+	// [from] caller ; either session -or- contact ; nil - lookup only ;
+	// the options supported and the call policy: see [voipContactRow.callPolicy]
+	from, err := voipPeerOf("contact.from", req.From)
+	if err != nil {
+		return nil, err
+	}
+	args["from_session"] = zeronull.UUID(from.sessionId) // uuid.Nil - NULL
+	args["from_contact"] = zeronull.UUID(from.contactId) // uuid.Nil - NULL
+
+	// [app] scope of the [VIA] sessions (devices) to wake up ; see push_originate.
+	// NOT the contact.application_id filter: it is the App the Contact was created VIA,
+	// while the same Contact may sign-in VIA the other App(s) of the same issuer.
+	var app uuid.UUID
+	if req.App = strings.TrimSpace(req.App); req.App != "" {
+		if app, err = uuid.Parse(req.App); err != nil || app == uuid.Nil {
+			return nil, errors.BadRequest(
+				errors.Status("BAD_REQUEST"),
+				errors.Message("voip: contact.app invalid"),
+			)
+		}
+	}
+	args["app"] = zeronull.UUID(app) // uuid.Nil - NULL ; any App
 
 	// region: filter(s)
 	if req.Dc > 0 {
@@ -122,19 +241,22 @@ func (c *VoipContactStore) SearchVoipContacts(req store.SearchVoipContactRequest
 		args["realm"] = req.Realm
 	}
 	if len(req.Id) > 0 {
-		ids := make([]string, len(req.Id))
-		for i, id := range req.Id {
-			ids[i] = id.String()
+		ids := voipContactIds(req.Id)
+		if len(ids) == 0 {
+			// nothing to be found
+			return &model.Dataset[model.VoipContact]{Page: max(1, req.Page)}, nil
 		}
 		where = append(where, "c.id = ANY(@id::uuid[])")
-		args["id"] = ids
+		// pgtype, NOT []uuid.UUID: pgx has no encode plan for the latter
+		// in the exec -or- simple_protocol query modes (e.g. behind pgbouncer)
+		arg := make(pgtype.FlatArray[pgtype.UUID], len(ids))
+		for i, id := range ids {
+			arg[i] = pgtype.UUID{Bytes: id, Valid: true}
+		}
+		args["id"] = arg
 		if limit <= 0 || len(ids) < limit {
 			limit = len(ids)
 		}
-	}
-	if req.App != "" {
-		where = append(where, "c.application_id = @app")
-		args["app"] = req.App
 	}
 	if req.Q != "" {
 		where = append(where, "(c.name ILIKE @q OR c.username ILIKE @q)")
@@ -169,16 +291,20 @@ func (c *VoipContactStore) SearchVoipContacts(req store.SearchVoipContactRequest
 			res.Next = res.Page.(int) + 1
 			break
 		}
-		row := &voipContactRow{}
+		row := &voipContactRow{
+			CallerUnset:   from.isZero(),
+			CallerSession: (from.sessionId != uuid.Nil),
+		}
 		err = rows.Scan(
 			&row.Dc, &row.Realm,
 			&row.Id, &row.Iss, &row.Sub, &row.Type,
-			&row.Name, &row.Username, &row.App, &row.IsBot,
-			&row.AppFound,
+			&row.Name, &row.Username, &row.IsBot,
 			&row.UserId, &row.UserFound, &row.UserDeleted, &row.UserDND,
 			&row.UserExtension, &row.UserContactId,
 			&row.BotVoipId, &row.BotVoipFound,
 			&row.PushOriginate,
+			&row.CallerFound, &row.CallerAlive, &row.CallerSelf, &row.CallerIsBot, &row.CallerIss,
+			&row.DirectChat,
 		)
 		if err != nil {
 			return nil, err
@@ -206,10 +332,7 @@ type voipContactRow struct {
 	Type     string    // contact.type
 	Name     string    // contact.name
 	Username string    // contact.username
-	App      string    // contact.application_id
 	IsBot    bool      // contact.is_bot
-
-	AppFound bool // [app] application_id found
 
 	// [webitel] user ; contact.subject_id
 	UserId        int64  // contact.subject_id::int8 ; zero - invalid
@@ -226,10 +349,67 @@ type voipContactRow struct {
 	// [user], [webitel] has an active session (device) with the [VoIP] PUSH registration ;
 	// the device may be woken up to receive the incoming call.
 	PushOriginate bool
+
+	// [from] caller party ; call policy
+	CallerUnset   bool   // caller NOT requested ; lookup only
+	CallerSession bool   // caller requested by the session ; IM end-User device
+	CallerFound   bool   // caller contact (of the session) found, within the same domain
+	CallerAlive   bool   // caller session is alive ; see im_account.sip_subscriber
+	CallerSelf    bool   // caller is this contact itself
+	CallerIsBot   bool   // caller contact.is_bot
+	CallerIss     string // caller contact.issuer_id
+	DirectChat    bool   // direct chat with each other, NOT deleted by either side
 }
 
-func sipStatus(code int32, reason string) *status.Status {
-	return &status.Status{Code: code, Message: reason}
+// callPolicy resolves whether the [from] caller party is allowed to call this Contact ;
+// returns the SIP (403) Forbidden decline, if NOT allowed ; nil - allowed:
+//   - caller MUST be requested and found, within the same domain ;
+//   - caller session, if requested, MUST be alive ;
+//   - NO calls to self ;
+//   - NO [bot] to [bot] calls, ever ;
+//   - [webitel] caller (e.g. operator) is NOT restricted ;
+//   - IM end-User caller MUST be identified by the session (device) ;
+//   - otherwise, a direct chat with each other is required, NOT deleted by either side.
+//
+// TODO: group chat (thread) calls ; contact settings (do_not_call, block list) ..
+func (e *voipContactRow) callPolicy() *voipDecline {
+	switch {
+	case e.CallerUnset:
+		return &voipDecline{model.SipStatusForbidden, voippb.DeclineCode_DECLINE_FROM_UNAUTHENTICATED, "Caller required"}
+	case !e.CallerFound:
+		return &voipDecline{model.SipStatusForbidden, voippb.DeclineCode_DECLINE_FROM_UNAUTHENTICATED, "Caller not found"}
+	case e.CallerSession && !e.CallerAlive:
+		return &voipDecline{model.SipStatusForbidden, voippb.DeclineCode_DECLINE_FROM_UNAUTHENTICATED, "Caller session expired"}
+	case e.CallerSelf:
+		return &voipDecline{model.SipStatusForbidden, voippb.DeclineCode_DECLINE_FROM_NOT_PERMITTED, "Calling yourself is not supported"}
+	case e.CallerIsBot && e.IsBot:
+		return &voipDecline{model.SipStatusForbidden, voippb.DeclineCode_DECLINE_FROM_NOT_PERMITTED, "Bot to bot calls not allowed"}
+	case e.CallerIss == model.IssuerWebitel:
+		return nil // [webitel] -> IM ; e.g. operator call
+	case !e.CallerIsBot && !e.CallerSession:
+		return &voipDecline{model.SipStatusForbidden, voippb.DeclineCode_DECLINE_FROM_UNAUTHENTICATED, "Caller session required"}
+	case !e.DirectChat:
+		return &voipDecline{model.SipStatusForbidden, voippb.DeclineCode_DECLINE_FROM_NOT_PERMITTED, "Not permitted to call this contact"}
+	}
+	return nil
+}
+
+// voipDecline is the SIP origination decline [To] the Contact ;
+// see [voippb.Contact.status] and [voippb.Contact.decline].
+type voipDecline struct {
+	Code    int32              // SIP response status code ; NOT the gRPC code
+	Reason  voippb.DeclineCode // machine-readable reason ; details - [Message]
+	Message string             // SIP reason phrase ; for humans (logs)
+}
+
+// apply sets the decline [status] and [decline] reason of the Contact ; nil - OK.
+func (d *voipDecline) apply(c *model.VoipContact) {
+	if d == nil {
+		c.Status, c.Decline = nil, voippb.DeclineCode_NO_DECLINE
+		return
+	}
+	c.Status = &status.Status{Code: d.Code, Message: d.Message}
+	c.Decline = d.Reason
 }
 
 // contact transforms the row into the VoIP / SIP Contact identity:
@@ -250,6 +430,7 @@ func (e *voipContactRow) contact() *model.VoipContact {
 		res.Name = e.Username
 	}
 
+	var deny *voipDecline // Contact availability ; nil - OK
 	switch {
 	case e.Iss == model.IssuerWebitel:
 		// Webitel user ; routed by the extension
@@ -262,13 +443,13 @@ func (e *voipContactRow) contact() *model.VoipContact {
 		}}
 		switch {
 		case !e.UserFound:
-			res.Status = sipStatus(model.SipStatusNotFound, "Webitel: user not found")
+			deny = &voipDecline{model.SipStatusNotFound, voippb.DeclineCode_DECLINE_TO_NO_ROUTE, "Webitel: user not found"}
 		case e.UserDeleted:
-			res.Status = sipStatus(model.SipStatusNotFound, "Webitel: user deleted")
+			deny = &voipDecline{model.SipStatusNotFound, voippb.DeclineCode_DECLINE_TO_NO_ROUTE, "Webitel: user deleted"}
 		case e.UserExtension == "":
-			res.Status = sipStatus(model.SipStatusNotFound, "Webitel: user has no extension")
+			deny = &voipDecline{model.SipStatusNotFound, voippb.DeclineCode_DECLINE_TO_NO_ROUTE, "Webitel: user has no extension"}
 		case e.UserDND:
-			res.Status = sipStatus(model.SipStatusTemporarilyUnavailable, "Do Not Disturb")
+			deny = &voipDecline{model.SipStatusTemporarilyUnavailable, voippb.DeclineCode_DECLINE_TO_DO_NOT_DISTURB, "Do Not Disturb"}
 		}
 
 	case e.IsBot:
@@ -280,11 +461,11 @@ func (e *voipContactRow) contact() *model.VoipContact {
 		res.Identity = &voippb.Contact_Bot{Bot: bot}
 		switch {
 		case e.BotVoipId == 0:
-			res.Status = sipStatus(model.SipStatusDecline, "Bot does not accept VoIP calls")
+			deny = &voipDecline{model.SipStatusDecline, voippb.DeclineCode_DECLINE_TO_NOT_SUPPORTED, "Bot does not accept VoIP calls"}
 		case !e.BotVoipFound:
-			res.Status = sipStatus(model.SipStatusNotFound, "Bot voice flow not found")
+			deny = &voipDecline{model.SipStatusNotFound, voippb.DeclineCode_DECLINE_TO_NO_ROUTE, "Bot voice flow not found"}
 		}
-		bot.DoNotCall = (res.Status != nil)
+		bot.DoNotCall = (deny != nil)
 
 	default:
 		// IM end-User ; signed-in VIA the [app]
@@ -292,20 +473,22 @@ func (e *voipContactRow) contact() *model.VoipContact {
 			Id:   e.Id.String(),
 			Iss:  e.Iss,
 			Sub:  e.Sub,
-			App:  e.App,
 			Type: e.Type,
 			// DoNotCall: false, // TODO: contact settings
 			PushOriginate: e.PushOriginate,
 		}}
 		switch {
 		case model.IsGateContactType(e.Type):
-			res.Status = sipStatus(model.SipStatusDecline, "Contact does not support VoIP calls")
-		case e.App == "":
-			res.Status = sipStatus(model.SipStatusNotFound, "Bad contact")
-		case !e.AppFound:
-			res.Status = sipStatus(model.SipStatusNotFound, "Application not found")
+			deny = &voipDecline{model.SipStatusDecline, voippb.DeclineCode_DECLINE_TO_NOT_SUPPORTED, "Contact does not support VoIP calls"}
 		}
 	}
+
+	// call policy prevails over the Contact availability (status) ;
+	// do NOT disclose the callee details to the caller who is NOT allowed to call
+	if policy := e.callPolicy(); policy != nil {
+		deny = policy
+	}
+	deny.apply(res)
 
 	return res
 }

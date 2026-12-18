@@ -15,6 +15,7 @@ type VoipContact = voippb.Contact
 
 // SIP response status codes of the [VoipContact.Status] ; NOT the gRPC codes.
 const (
+	SipStatusForbidden              = 403
 	SipStatusNotFound               = 404
 	SipStatusTemporarilyUnavailable = 480
 	SipStatusBusyHere               = 486

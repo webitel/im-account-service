@@ -80,7 +80,7 @@ type fakeSessions struct {
 	saved              []model.Authorization
 }
 
-func (f *fakeSessions) SetVoipSecret(_ context.Context, session *model.Authorization) error {
+func (f *fakeSessions) SetVoipCredentials(_ context.Context, session *model.Authorization) error {
 	if session.Id == "" {
 		session.Id = "created-session-id" // JWT ; persisted
 	}
@@ -121,7 +121,9 @@ func TestGetVoipAccount(t *testing.T) {
 		if len(sessions.saved) != 1 || account.GetSecret() == "" || account.GetSecret() != session.Voip.Secret {
 			t.Fatalf("secret not issued: saved=%d secret=%q", len(sessions.saved), account.GetSecret())
 		}
-		if account.GetAuthId() != "device-1" || account.GetRealm() != "demo.example.org" {
+		// random ; NOT the device [X-Webitel-Device]
+		if account.GetAuthId() == "" || account.GetAuthId() == "device-1" || account.GetAuthId() != session.Voip.AuthId ||
+			account.GetRealm() != "demo.example.org" {
 			t.Errorf("GetVoipAccount() = %v", account)
 		}
 
@@ -130,15 +132,15 @@ func TestGetVoipAccount(t *testing.T) {
 		rpc := newRPC(session, newApp(nil))
 		rpc.Date = now.Add(ttl/2 - time.Minute)
 		again, _ := c.GetVoipAccount(rpc)
-		if again.GetSecret() != account.GetSecret() || len(sessions.saved) != 1 {
+		if again.GetSecret() != account.GetSecret() || again.GetAuthId() != account.GetAuthId() || len(sessions.saved) != 1 {
 			t.Error("GetVoipAccount() rotated the fresh secret")
 		}
 
 		// rotated, once half of the TTL elapsed
 		rpc.Date = now.Add(ttl/2 + time.Minute)
 		rotated, _ := c.GetVoipAccount(rpc)
-		if rotated.GetSecret() == account.GetSecret() || len(sessions.saved) != 2 {
-			t.Error("GetVoipAccount() did not rotate the secret")
+		if rotated.GetSecret() == account.GetSecret() || rotated.GetAuthId() == account.GetAuthId() || len(sessions.saved) != 2 {
+			t.Error("GetVoipAccount() did not rotate the credentials (auth_id + secret)")
 		}
 	})
 

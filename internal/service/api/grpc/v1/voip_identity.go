@@ -5,11 +5,8 @@ import (
 	"log/slog"
 	"strings"
 
-	"github.com/google/uuid"
-
 	grpcsrv "github.com/webitel/im-account-service/infra/server/grpc"
 	"github.com/webitel/im-account-service/internal/errors"
-	"github.com/webitel/im-account-service/internal/model"
 	"github.com/webitel/im-account-service/internal/store"
 	voippb "github.com/webitel/im-account-service/proto/gen/im/service/voip/v1"
 )
@@ -59,6 +56,13 @@ func (c *VoipIdentityService) GetContact(ctx context.Context, req *voippb.Contac
 		)
 	}
 
+	// Caller party to resolve the call policy against ;
+	// unset - lookup only (e.g. the caller name) ; each Contact is declined (403)
+	var err error
+	if search.From, err = inputPeer("from.(peer)", req.GetFrom()); err != nil {
+		return nil, err
+	}
+
 	switch {
 	case search.Size <= 0:
 		search.Size = voipContactsDefaultSize
@@ -70,20 +74,8 @@ func (c *VoipIdentityService) GetContact(ctx context.Context, req *voippb.Contac
 		Page: max(1, req.GetPage()),
 	}
 
-	if ids := req.GetId(); len(ids) > 0 {
-		seen := make(map[uuid.UUID]bool, len(ids))
-		for _, user := range ids {
-			id, ok := model.ParseVoipUserId(user)
-			if !ok || seen[id] {
-				continue // invalid AOR user ; never found
-			}
-			seen[id] = true
-			search.Id = append(search.Id, id)
-		}
-		if len(search.Id) == 0 {
-			return res, nil // nothing to be found
-		}
-	}
+	// [To] contact identifiers ; the format is validated by the store ; invalid - never found
+	search.Id = req.GetId()
 
 	list, err := c.store.SearchVoipContacts(search)
 	if err != nil {
@@ -95,4 +87,48 @@ func (c *VoipIdentityService) GetContact(ctx context.Context, req *voippb.Contac
 	res.Next = (list.Next != nil)
 
 	return res, nil
+}
+
+// inputPeer converts the [voippb.InputPeer] of the request [field] ; nil - NOT given.
+// Only the presence is checked here ; the identifiers format is validated by the store,
+// the options supported - by the field (method) using it.
+// Invalid - (400) Bad Request: "voip: {field}.{option} invalid".
+func inputPeer(field string, input *voippb.InputPeer) (store.InputPeer, error) {
+	invalid := func(option string) error {
+		return errors.BadRequest(
+			errors.Status("BAD_REQUEST"),
+			errors.Message("voip: %s.%s invalid", field, option),
+		)
+	}
+	switch peer := input.GetKind().(type) {
+	case nil:
+		// NOT given
+		return nil, nil
+	case *voippb.InputPeer_SessionId:
+		id := strings.TrimSpace(peer.SessionId)
+		if id == "" {
+			return nil, invalid("session_id")
+		}
+		return store.InputPeerSessionId(id), nil
+	case *voippb.InputPeer_Id:
+		id := strings.TrimSpace(peer.Id)
+		if id == "" {
+			return nil, invalid("id")
+		}
+		return store.InputPeerContactId(id), nil
+	case *voippb.InputPeer_User:
+		// IM end-User VIA the App ; NOT the device (session)
+		id := strings.TrimSpace(peer.User.GetId())
+		if id == "" {
+			return nil, invalid("user.id")
+		}
+		return store.InputPeerUser{
+			Id:  id,
+			App: strings.TrimSpace(peer.User.GetApp()),
+		}, nil
+	}
+	return nil, errors.BadRequest(
+		errors.Status("BAD_REQUEST"),
+		errors.Message("voip: %s.(type) not supported", field),
+	)
 }
