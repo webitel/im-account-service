@@ -1,0 +1,230 @@
+package v1
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdh"
+	"encoding/base64"
+	"errors"
+	"log/slog"
+	"strings"
+	"testing"
+
+	"google.golang.org/protobuf/proto"
+
+	"github.com/webitel/im-account-service/internal/model"
+	impb "github.com/webitel/im-account-service/proto/gen/im/service/admin/v1"
+)
+
+type sealer struct{ err error }
+
+func (s sealer) EncryptText(_ context.Context, data []byte) (string, error) {
+	if s.err != nil {
+		return "", s.err
+	}
+
+	return "cbox:" + base64.RawURLEncoding.EncodeToString(data), nil
+}
+
+func unseal(t *testing.T, text string) []byte {
+	t.Helper()
+
+	raw, ok := strings.CutPrefix(text, "cbox:")
+	if !ok {
+		t.Fatalf("private_key = %q, want cbox: prefix", text)
+	}
+
+	data, err := base64.RawURLEncoding.DecodeString(raw)
+	if err != nil {
+		t.Fatalf("decode private_key: %v", err)
+	}
+
+	return data
+}
+
+func newVapidService(store *fakeAppStore, subject *string) *ApplicationService {
+	return NewApplicationService(store, slog.Default(), WithWebPush(sealer{}, func() string { return *subject }))
+}
+
+func plaintextLeaked(t *testing.T, msg proto.Message, private []byte) bool {
+	t.Helper()
+
+	wire, err := proto.Marshal(msg)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+
+	for _, form := range [][]byte{
+		private,
+		[]byte(base64.RawURLEncoding.EncodeToString(private)),
+		[]byte(base64.StdEncoding.EncodeToString(private)),
+	} {
+		// the encrypted frame legitimately carries the base64url form after the cbox: prefix
+		if bytes.Contains(bytes.ReplaceAll(wire, []byte("cbox:"+string(form)), nil), form) {
+			return true
+		}
+	}
+
+	return false
+}
+
+func TestCreateApp_GeneratesVAPID(t *testing.T) {
+	inputs := map[string]*impb.InputApp{
+		"AC-S7-1 plain":      {Name: "a"},
+		"AC-S7-1 web proxy":  {Name: "a", Service: &impb.AppService{PushService: &impb.PUSHServiceClient{Web: &impb.PushWebProxyClient{Proxy: "https://p.example.com"}}}},
+		"AC-S7-1 fcm":        {Name: "a", Service: &impb.AppService{PushService: &impb.PUSHServiceClient{Fcm: &impb.PushFCMServiceClient{}}}},
+		"AC-S7-1 empty push": {Name: "a", Service: &impb.AppService{PushService: &impb.PUSHServiceClient{}}},
+	}
+
+	for name, input := range inputs {
+		t.Run(name, func(t *testing.T) {
+			subject := "mailto:ops@example.com"
+			fake := &fakeAppStore{}
+
+			resp, err := newVapidService(fake, &subject).CreateApp(context.Background(), &impb.CreateAppRequest{App: input})
+			if err != nil {
+				t.Fatalf("CreateApp() error = %v", err)
+			}
+
+			stored := fake.last.Proto().GetService().GetPushService().GetWebPush()
+
+			point, err := base64.RawURLEncoding.DecodeString(stored.GetPublicKey())
+			if err != nil || len(point) != 65 || point[0] != 0x04 {
+				t.Errorf("stored public_key = %q, want base64url of a 65-byte 0x04 point (err = %v)", stored.GetPublicKey(), err)
+			}
+
+			private, err := ecdh.P256().NewPrivateKey(unseal(t, stored.GetPrivateKey()))
+			if err != nil {
+				t.Fatalf("AC-S7-2: private_key is not a P-256 scalar: %v", err)
+			}
+
+			if !bytes.Equal(private.PublicKey().Bytes(), point) {
+				t.Error("AC-S7-2: private key does not match public_key")
+			}
+
+			if plaintextLeaked(t, fake.last.Proto(), private.Bytes()) || plaintextLeaked(t, resp, private.Bytes()) {
+				t.Error("AC-S7-3: plaintext private key found in the row or the response")
+			}
+
+			if stored.GetSubject() != "" {
+				t.Errorf("AC-S7-6: stored subject = %q, want empty", stored.GetSubject())
+			}
+
+			if got := resp.GetService().GetPushService().GetWebPush().GetSubject(); got != subject {
+				t.Errorf("AC-S7-6: response subject = %q, want %q", got, subject)
+			}
+
+			if got := resp.GetService().GetPushService().GetWebPush().GetPublicKey(); got != stored.GetPublicKey() {
+				t.Errorf("response public_key = %q, want %q", got, stored.GetPublicKey())
+			}
+		})
+	}
+}
+
+func TestCreateApp_WebPushInputRejected(t *testing.T) {
+	subject := ""
+	fake := &fakeAppStore{}
+
+	_, err := newVapidService(fake, &subject).CreateApp(context.Background(), &impb.CreateAppRequest{
+		App: &impb.InputApp{
+			Name: "a",
+			Service: &impb.AppService{PushService: &impb.PUSHServiceClient{
+				WebPush: &impb.PushWebPushClient{Subject: "mailto:a@b.c"},
+			}},
+		},
+	})
+
+	if got := errorStatus(err); got != "BAD_APP_PUSH_SERVICE" {
+		t.Errorf("AC-S7-4: status = %q, want BAD_APP_PUSH_SERVICE (err = %v)", got, err)
+	}
+
+	if fake.created != 0 {
+		t.Errorf("AC-S7-4: store.Create called %d times, want 0", fake.created)
+	}
+}
+
+func TestCreateApp_KeepsPushInput(t *testing.T) {
+	subject := ""
+	fake := &fakeAppStore{}
+	push := &impb.PUSHServiceClient{
+		Web: &impb.PushWebProxyClient{Proxy: "https://p.example.com", Token: []byte("t")},
+		Fcm: &impb.PushFCMServiceClient{},
+		Apn: &impb.PushAPNServiceClient{},
+	}
+
+	_, err := newVapidService(fake, &subject).CreateApp(context.Background(), &impb.CreateAppRequest{
+		App: &impb.InputApp{Name: "a", Service: &impb.AppService{PushService: proto.Clone(push).(*impb.PUSHServiceClient)}},
+	})
+	if err != nil {
+		t.Fatalf("CreateApp() error = %v", err)
+	}
+
+	got := proto.Clone(fake.last.Proto().GetService().GetPushService()).(*impb.PUSHServiceClient)
+	got.WebPush = nil
+
+	if !proto.Equal(got, push) {
+		t.Errorf("AC-S7-5: stored push service = %v, want %v", got, push)
+	}
+}
+
+func TestCreateApp_EncryptFails(t *testing.T) {
+	fake := &fakeAppStore{}
+	svc := NewApplicationService(fake, slog.Default(), WithWebPush(sealer{err: errors.New("no keyring")}, func() string { return "" }))
+
+	_, err := svc.CreateApp(context.Background(), &impb.CreateAppRequest{App: &impb.InputApp{Name: "a"}})
+	if err == nil {
+		t.Error("CreateApp() error = nil, want the encrypter error")
+	}
+
+	if fake.created != 0 {
+		t.Errorf("store.Create called %d times, want 0", fake.created)
+	}
+}
+
+func TestSearchApps_WebPushSubject(t *testing.T) {
+	keyed := model.ProtoApplication(&impb.Application{
+		Id: "keyed",
+		Service: &impb.AppService{PushService: &impb.PUSHServiceClient{
+			WebPush: &impb.PushWebPushClient{PublicKey: "pub", PrivateKey: "cbox:x", CreatedAt: 1},
+		}},
+	})
+	keyless := model.ProtoApplication(&impb.Application{Id: "keyless"})
+
+	subject := "mailto:ops@example.com"
+	svc := newVapidService(&fakeAppStore{apps: []*model.Application{keyed, keyless}}, &subject)
+
+	search := func() map[string]*impb.Application {
+		resp, err := svc.SearchApps(context.Background(), &impb.SearchAppRequest{})
+		if err != nil {
+			t.Fatalf("SearchApps() error = %v", err)
+		}
+
+		byID := make(map[string]*impb.Application)
+		for _, app := range resp.GetData() {
+			byID[app.GetId()] = app
+		}
+
+		return byID
+	}
+
+	for _, want := range []string{"mailto:ops@example.com", "https://example.com", ""} {
+		subject = want
+
+		apps := search()
+		if got := apps["keyed"].GetService().GetPushService().GetWebPush().GetSubject(); got != want {
+			t.Errorf("AC-S7-6: subject = %q, want %q", got, want)
+		}
+
+		if apps["keyed"].GetService().GetPushService().GetWebPush().GetPublicKey() != "pub" {
+			t.Error("AC-S7-6: public_key must be kept")
+		}
+
+		if apps["keyless"].GetService().GetPushService().GetWebPush() != nil {
+			t.Error("AC-S7-6: app without keys must have no web_push")
+		}
+
+		if got := keyed.Proto().GetService().GetPushService().GetWebPush().GetSubject(); got != "" {
+			t.Errorf("AC-S7-6: stored subject = %q, want empty", got)
+		}
+	}
+}
