@@ -56,7 +56,9 @@ type Context struct {
 	// afterEnd  []func(*Context) error
 }
 
-func (c *Context) UpdateIncomingHeaders() { grpc.SetHeader(c.Context, c.Header) }
+func (c *Context) UpdateIncomingHeaders(h map[string]string) {
+	_ = grpc.SetHeader(c.Context, metadata.New(h))
+}
 
 // Control Option
 type Control interface {
