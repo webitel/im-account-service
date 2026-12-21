@@ -19,10 +19,11 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	Applications_SearchApps_FullMethodName = "/webitel.im.service.admin.v1.Applications/SearchApps"
-	Applications_DeleteApps_FullMethodName = "/webitel.im.service.admin.v1.Applications/DeleteApps"
-	Applications_CreateApp_FullMethodName  = "/webitel.im.service.admin.v1.Applications/CreateApp"
-	Applications_UpdateApp_FullMethodName  = "/webitel.im.service.admin.v1.Applications/UpdateApp"
+	Applications_SearchApps_FullMethodName       = "/webitel.im.service.admin.v1.Applications/SearchApps"
+	Applications_DeleteApps_FullMethodName       = "/webitel.im.service.admin.v1.Applications/DeleteApps"
+	Applications_CreateApp_FullMethodName        = "/webitel.im.service.admin.v1.Applications/CreateApp"
+	Applications_UpdateApp_FullMethodName        = "/webitel.im.service.admin.v1.Applications/UpdateApp"
+	Applications_GetWebPushSecret_FullMethodName = "/webitel.im.service.admin.v1.Applications/GetWebPushSecret"
 )
 
 // ApplicationsClient is the client API for Applications service.
@@ -39,6 +40,9 @@ type ApplicationsClient interface {
 	CreateApp(ctx context.Context, in *CreateAppRequest, opts ...grpc.CallOption) (*Application, error)
 	// Update Application configuration
 	UpdateApp(ctx context.Context, in *UpdateAppRequest, opts ...grpc.CallOption) (*Application, error)
+	// Get the plaintext Web Push (VAPID) key pair of the Application.
+	// Restricted to trusted internal clients (mTLS).
+	GetWebPushSecret(ctx context.Context, in *GetWebPushSecretRequest, opts ...grpc.CallOption) (*GetWebPushSecretResponse, error)
 }
 
 type applicationsClient struct {
@@ -89,6 +93,16 @@ func (c *applicationsClient) UpdateApp(ctx context.Context, in *UpdateAppRequest
 	return out, nil
 }
 
+func (c *applicationsClient) GetWebPushSecret(ctx context.Context, in *GetWebPushSecretRequest, opts ...grpc.CallOption) (*GetWebPushSecretResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetWebPushSecretResponse)
+	err := c.cc.Invoke(ctx, Applications_GetWebPushSecret_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ApplicationsServer is the server API for Applications service.
 // All implementations must embed UnimplementedApplicationsServer
 // for forward compatibility.
@@ -103,6 +117,9 @@ type ApplicationsServer interface {
 	CreateApp(context.Context, *CreateAppRequest) (*Application, error)
 	// Update Application configuration
 	UpdateApp(context.Context, *UpdateAppRequest) (*Application, error)
+	// Get the plaintext Web Push (VAPID) key pair of the Application.
+	// Restricted to trusted internal clients (mTLS).
+	GetWebPushSecret(context.Context, *GetWebPushSecretRequest) (*GetWebPushSecretResponse, error)
 	mustEmbedUnimplementedApplicationsServer()
 }
 
@@ -124,6 +141,9 @@ func (UnimplementedApplicationsServer) CreateApp(context.Context, *CreateAppRequ
 }
 func (UnimplementedApplicationsServer) UpdateApp(context.Context, *UpdateAppRequest) (*Application, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method UpdateApp not implemented")
+}
+func (UnimplementedApplicationsServer) GetWebPushSecret(context.Context, *GetWebPushSecretRequest) (*GetWebPushSecretResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetWebPushSecret not implemented")
 }
 func (UnimplementedApplicationsServer) mustEmbedUnimplementedApplicationsServer() {}
 func (UnimplementedApplicationsServer) testEmbeddedByValue()                      {}
@@ -218,6 +238,24 @@ func _Applications_UpdateApp_Handler(srv interface{}, ctx context.Context, dec f
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Applications_GetWebPushSecret_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetWebPushSecretRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ApplicationsServer).GetWebPushSecret(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Applications_GetWebPushSecret_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ApplicationsServer).GetWebPushSecret(ctx, req.(*GetWebPushSecretRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // Applications_ServiceDesc is the grpc.ServiceDesc for Applications service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -240,6 +278,10 @@ var Applications_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "UpdateApp",
 			Handler:    _Applications_UpdateApp_Handler,
+		},
+		{
+			MethodName: "GetWebPushSecret",
+			Handler:    _Applications_GetWebPushSecret_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},
