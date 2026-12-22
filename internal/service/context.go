@@ -56,7 +56,7 @@ type Context struct {
 	// afterEnd  []func(*Context) error
 }
 
-func (c *Context) UpdateIncomingHeaders(h map[string]string) {
+func (c *Context) SetResponseHeaders(h map[string]string) {
 	_ = grpc.SetHeader(c.Context, metadata.New(h))
 }
 
