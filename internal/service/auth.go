@@ -36,11 +36,14 @@ var ErrAccountUnauthorized = errors.Unauthorized(
 
 func (x Authenticate) Do(rpc *Context) error {
 	defer func() {
-		if len(rpc.Header.Get(XJwtPayloadHeader)) > 0 {
-			rpc.UpdateIncomingHeaders()
+		if jh := rpc.Header.Get(XJwtPayloadHeader); len(jh) > 0 {
+			rpc.SetResponseHeaders(map[string]string{XJwtPayloadHeader: jh[0]})
+
 			return
 		}
 	}()
+
+	rpc.Header.Delete(XJwtPayloadHeader)
 
 	if rpc.Contact != nil {
 		// once ; OK
