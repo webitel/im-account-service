@@ -2,9 +2,13 @@ package store
 
 import (
 	"context"
+	"errors"
 
 	"github.com/webitel/im-account-service/internal/model"
 )
+
+// ErrSecretCodec wraps failures to encrypt or decrypt application secrets.
+var ErrSecretCodec = errors.New("app secret codec")
 
 type AppStore interface {
 	Search(SearchAppRequest) (*model.ApplicationList, error)

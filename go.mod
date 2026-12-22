@@ -131,3 +131,5 @@ require (
 	github.com/webitel/crypto/cryptostore v0.3.0
 	github.com/webitel/webitel-go-kit/appconfig v0.1.1-0.20261110114623-1cd41cd688ca
 )
+
+require github.com/webitel/crypto/encoding/jsonc v0.1.0 // indirect

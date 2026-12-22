@@ -1,11 +1,8 @@
 package model
 
 import (
-	"context"
 	"crypto/ecdh"
 	"encoding/base64"
-	"errors"
-	"strings"
 	"testing"
 	"time"
 
@@ -15,36 +12,10 @@ import (
 	adminpb "github.com/webitel/im-account-service/proto/gen/im/service/admin/v1"
 )
 
-type fakeEncrypter struct{ err error }
-
-func (f fakeEncrypter) EncryptText(_ context.Context, data []byte) (string, error) {
-	if f.err != nil {
-		return "", f.err
-	}
-
-	return "cbox:" + base64.RawURLEncoding.EncodeToString(data), nil
-}
-
-func decryptFake(t *testing.T, text string) []byte {
-	t.Helper()
-
-	raw, ok := strings.CutPrefix(text, "cbox:")
-	if !ok {
-		t.Fatalf("private_key = %q, want cbox: prefix", text)
-	}
-
-	data, err := base64.RawURLEncoding.DecodeString(raw)
-	if err != nil {
-		t.Fatalf("decode private_key: %v", err)
-	}
-
-	return data
-}
-
 func TestGenerateVAPID(t *testing.T) {
 	before := time.Now()
 
-	got, err := GenerateVAPID(context.Background(), fakeEncrypter{})
+	got, err := GenerateVAPID()
 	if err != nil {
 		t.Fatalf("GenerateVAPID() error = %v", err)
 	}
@@ -68,7 +39,12 @@ func TestGenerateVAPID(t *testing.T) {
 	})
 
 	t.Run("AC-S7-2 private key matches public key", func(t *testing.T) {
-		private, err := ecdh.P256().NewPrivateKey(decryptFake(t, got.GetPrivateKey()))
+		scalar, err := base64.RawURLEncoding.DecodeString(got.GetPrivateKey())
+		if err != nil || len(scalar) != 32 {
+			t.Fatalf("private_key: want base64url of 32 bytes, len = %d, err = %v", len(scalar), err)
+		}
+
+		private, err := ecdh.P256().NewPrivateKey(scalar)
 		if err != nil {
 			t.Fatalf("private_key is not a P-256 scalar: %v", err)
 		}
@@ -87,8 +63,8 @@ func TestGenerateVAPID(t *testing.T) {
 }
 
 func TestGenerateVAPID_Unique(t *testing.T) {
-	first, err1 := GenerateVAPID(context.Background(), fakeEncrypter{})
-	second, err2 := GenerateVAPID(context.Background(), fakeEncrypter{})
+	first, err1 := GenerateVAPID()
+	second, err2 := GenerateVAPID()
 
 	if err1 != nil || err2 != nil {
 		t.Fatalf("GenerateVAPID() errors = %v, %v", err1, err2)
@@ -96,13 +72,6 @@ func TestGenerateVAPID_Unique(t *testing.T) {
 
 	if first.GetPublicKey() == second.GetPublicKey() {
 		t.Error("two generated key pairs share a public key")
-	}
-}
-
-func TestGenerateVAPID_EncryptFails(t *testing.T) {
-	_, err := GenerateVAPID(context.Background(), fakeEncrypter{err: errors.New("no keyring")})
-	if err == nil {
-		t.Error("GenerateVAPID() error = nil, want the encrypter error")
 	}
 }
 

@@ -7,29 +7,32 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"google.golang.org/protobuf/encoding/protojson"
+
+	cryptoschema "github.com/webitel/crypto/cryptostore/schema"
 
 	"github.com/webitel/im-account-service/infra/postgres"
 	"github.com/webitel/im-account-service/internal/model"
 	"github.com/webitel/im-account-service/internal/store"
 	"github.com/webitel/im-account-service/internal/store/postgres/pgtypex"
 	v1 "github.com/webitel/im-account-service/proto/gen/im/service/admin/v1"
-	"google.golang.org/protobuf/encoding/protojson"
 )
 
 var _ store.AppStore = (*AppStore)(nil)
 
 type AppStore struct {
-	dbo *postgres.DB
+	dbo   *postgres.DB
+	codec *cryptoschema.Codec
 }
 
-func NewAppStore(dbo *postgres.DB) *AppStore {
+func NewAppStore(dbo *postgres.DB, codec *cryptoschema.Codec) *AppStore {
 	return &AppStore{
-		dbo: dbo,
+		dbo:   dbo,
+		codec: codec,
 	}
 }
 
 func (c *AppStore) Search(req store.SearchAppRequest) (*model.ApplicationList, error) {
-
 	query, args := `
 	SELECT
 		dc, id
@@ -84,7 +87,6 @@ func (c *AppStore) Search(req store.SearchAppRequest) (*model.ApplicationList, e
 	rows, err := c.dbo.Client().Query(
 		req.Context, query, args,
 	)
-
 	if err != nil {
 		return nil, err
 	}
@@ -114,15 +116,20 @@ func (c *AppStore) Search(req store.SearchAppRequest) (*model.ApplicationList, e
 			&row.About,
 			// config
 			pgtypex.ScanBytesFunc(func(src []byte) error {
+				plain, err := decodeConfig(req.Context, c.codec, src)
+				if err != nil {
+					return err
+				}
+
 				enc := &protojsonCodec
-				err := enc.Unmarshal(src, row)
+
+				err = enc.Unmarshal(plain, row)
 				if err != nil {
 					return err
 				}
 				return nil
 			}),
 		)
-
 		if err != nil {
 			return nil, err
 		}
@@ -164,10 +171,14 @@ var protojsonCodec = struct {
 }
 
 func (c *AppStore) Create(req store.CreateAppRequest) (*model.Application, error) {
-
 	src := req.App.Proto()
 	enc := &protojsonCodec
 	jsonb, err := enc.Marshal(src)
+	if err != nil {
+		return nil, err
+	}
+
+	jsonb, err = encodeConfig(req.Context, c.codec, jsonb)
 	if err != nil {
 		return nil, err
 	}
@@ -192,7 +203,6 @@ func (c *AppStore) Create(req store.CreateAppRequest) (*model.Application, error
 	_, err = c.dbo.Client().Exec(
 		req.Context, query, args,
 	)
-
 	if err != nil {
 		return nil, err
 	}

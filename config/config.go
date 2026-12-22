@@ -46,6 +46,8 @@ func PushSubject() string {
 
 type PushWebConfig struct {
 	Subject string `mapstructure:"subject"` // VAPID subject: mailto: or https: URI
+
+	KeyClients []string `mapstructure:"key_clients"` // mTLS peer names allowed to read the VAPID private key
 }
 
 // VoipConfig is the base VoIP / SIP calls configuration, issued to the
@@ -161,6 +163,7 @@ func registerServiceFlags() {
 
 	// list values: comma-separated in flags / env ; YAML list in the config file
 	pflag.String("push.web.subject", "", "Web Push: VAPID subject, a mailto: or https: URI")
+	pflag.String("push.web.key_clients", "im-delivery-service-client", "Web Push: mTLS peer names (CN or DNS SAN) allowed to read the VAPID private key")
 	pflag.String("voip.proxy", "", "VoIP: SIP outbound proxy URI(s), e.g.: sip:sip.example.org:5061;transport=tls;lr")
 	pflag.String("voip.registrar", "", "VoIP: SIP registrar URI, if differs from the proxy")
 	pflag.Int32("voip.expires", 0, "VoIP: SIP registration expiration (seconds) requested by the client")

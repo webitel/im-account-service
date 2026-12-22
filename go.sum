@@ -292,6 +292,8 @@ github.com/webitel/crypto/cryptobox v0.3.0 h1:VcIuoy1FDevmjXTuGlzepFUJ8LMvE5vahk
 github.com/webitel/crypto/cryptobox v0.3.0/go.mod h1:5qNvcbZRokvBC4yEPFxBWV41liQTkmKooahrT9d7x9Q=
 github.com/webitel/crypto/cryptostore v0.3.0 h1:txIZgnCc4wErhGuXK/r8iJG4ym5mqIqYaRB4i5Ki/To=
 github.com/webitel/crypto/cryptostore v0.3.0/go.mod h1:I654yT3b7AZ/IHrtbiJVfb/vKcQbZyN299YOZhIJP14=
+github.com/webitel/crypto/encoding/jsonc v0.1.0 h1:Utaem86xUXv6y3UeHd0thFCxj+PuG4Wku4vE1SHenzE=
+github.com/webitel/crypto/encoding/jsonc v0.1.0/go.mod h1:i1PWHoKplqTsQpN3LK+qzyeGKmwd0HIVtHwaUWE2OZc=
 github.com/webitel/crypto/env v0.2.0 h1:WSw59p7FBqhc26O8f9HCM2Sgpe1UplFf8t2nEv/pC7I=
 github.com/webitel/crypto/env v0.2.0/go.mod h1:/jyzvmqAY6KGRwiV4oCWaBAeZOW51j1JdgswUnIPxqo=
 github.com/webitel/webitel-go-kit/appconfig v0.1.1-0.20261110114623-1cd41cd688ca h1:MVqYOcDixhZ4iZlR2Qak3ZqmCfEhca6qu2vSIjGLydc=

@@ -6,27 +6,25 @@ import (
 	"go.uber.org/fx"
 
 	"github.com/webitel/im-account-service/config"
-	"github.com/webitel/im-account-service/internal/crypto"
 	"github.com/webitel/im-account-service/internal/store"
 )
 
 type appsParams struct {
 	fx.In
 
-	Store     store.AppStore
-	Logger    *slog.Logger
-	Encrypter crypto.Encrypter
+	Store  store.AppStore
+	Logger *slog.Logger
+	Config *config.Config
 }
 
 func provideApps(params appsParams) *ApplicationService {
-	return NewApplicationService(params.Store, params.Logger, WithWebPush(params.Encrypter, config.PushSubject))
+	return NewApplicationService(params.Store, params.Logger, WithWebPush(config.PushSubject), WithKeyClients(params.Config.Push.Web.KeyClients))
 }
 
 var Module = fx.Module(
 	"grpc",
 	// options
 	fx.Provide(
-		crypto.Default,
 		NewAccountService,
 		provideApps,
 		NewVoipIdentityService,
