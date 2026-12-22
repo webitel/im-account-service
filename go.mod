@@ -2,7 +2,7 @@ module github.com/webitel/im-account-service
 
 go 1.25.5
 
-// indirect github.com/webitel/protos github.com/webitel/protos v1.0.1-0.20261202203102-38738b23d4f9
+// indirect github.com/webitel/protos v1.0.1-0.20261222155843-19f1aae5163d
 
 require (
 	buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go v1.36.11-20251209175733-2a1774d88802.1

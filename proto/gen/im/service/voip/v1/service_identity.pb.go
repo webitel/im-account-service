@@ -488,8 +488,12 @@ type UserIdentity struct {
 	Sub  string `protobuf:"bytes,3,opt,name=sub,proto3" json:"sub,omitempty"`   // Contact's subject identifier at the Issuer
 	Type string `protobuf:"bytes,5,opt,name=type,proto3" json:"type,omitempty"` // Contact's prototype ; simplified issuer's code
 	// settings
-	DoNotCall     bool `protobuf:"varint,11,opt,name=do_not_call,json=doNotCall,proto3" json:"do_not_call,omitempty"`           // Phone Calls [NOT] allowed ( by the end-User ) ?
-	PushOriginate bool `protobuf:"varint,12,opt,name=push_originate,json=pushOriginate,proto3" json:"push_originate,omitempty"` // has VoIP PUSH device(-s) registered ? VIA the [ContactRequest.app], if given
+	DoNotCall bool `protobuf:"varint,11,opt,name=do_not_call,json=doNotCall,proto3" json:"do_not_call,omitempty"` // Phone Calls [NOT] allowed ( by the end-User ) ?
+	// VoIP PUSH reachable (can be woken up on the incoming call) ? VIA the [ContactRequest.app], if given ;
+	// any device (session) with the VoIP PUSH registered, SIP credentials issued and the authorization active:
+	// [access_token] NOT revoked, NOT expired, "voip" scope granted -or- JWT SIP credentials NOT expired ;
+	// the same as the auth.GetAuthorizationRequest [voip] filter (the devices to PUSH to).
+	PushOriginate bool `protobuf:"varint,12,opt,name=push_originate,json=pushOriginate,proto3" json:"push_originate,omitempty"`
 }
 
 func (x *UserIdentity) Reset() {

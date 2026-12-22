@@ -34,7 +34,7 @@ type ListSessionRequest struct {
 	DeviceId  string // [X-Webitel-Device] ; Sub.ID
 	ContactId *model.ContactId
 	PushToken *bool // filter sessions with/without push token
-	VoipToken *bool // filter sessions with/without VoIP push token
+	VoipToken *bool // filter sessions [NOT] VoIP PUSH reachable: registered, SIP credentials issued, authorization active ; see voip.Contact [push_originate]
 	// Pagination
 	Page, Size int
 }

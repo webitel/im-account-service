@@ -245,7 +245,11 @@ type GetAuthorizationRequest struct {
 	DeviceId string                `protobuf:"bytes,13,opt,name=device_id,json=deviceId,proto3" json:"device_id,omitempty"` // client.(device).id
 	Contact  *InputContact         `protobuf:"bytes,14,opt,name=contact,proto3" json:"contact,omitempty"`                   // account.(user).id
 	Push     *wrapperspb.BoolValue `protobuf:"bytes,15,opt,name=push,proto3" json:"push,omitempty"`                         // [ONLY] With PUSH registration ?
-	Voip     *wrapperspb.BoolValue `protobuf:"bytes,16,opt,name=voip,proto3" json:"voip,omitempty"`                         // [ONLY] With VoIP PUSH registration ?
+	// [ONLY] VoIP PUSH reachable (can be woken up on the incoming call) ?
+	// VoIP PUSH registered, SIP credentials issued and the authorization is active:
+	// [access_token] NOT revoked, NOT expired, "voip" scope granted -or- JWT SIP credentials NOT expired ;
+	// the same as the voip.UserIdentity [push_originate] ; false - NOT reachable.
+	Voip *wrapperspb.BoolValue `protobuf:"bytes,16,opt,name=voip,proto3" json:"voip,omitempty"`
 }
 
 func (x *GetAuthorizationRequest) Reset() {

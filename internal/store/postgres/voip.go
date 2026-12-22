@@ -35,6 +35,31 @@ var _ store.VoipContactStore = (*VoipContactStore)(nil)
 // FIXME: interim storage ; the bots settings storage is yet to be decided.
 const botVoipFlowIdOption = "__voip_flow_id__"
 
+// sqlVoipCanPushOriginate is the SQL condition: the IM session (device) can be woken up
+// by the VoIP PUSH on the incoming call, i.e. has the VoIP PUSH registration and
+// the SIP credentials issued, so it can (re-)REGISTER once woken up:
+//   - [access_token] session: active (NOT revoked, NOT expired) with the "voip" scope granted ;
+//     the SIP credentials may be expired: the device woken up gets the new ones (Inspect) ;
+//   - external (JWT) session: SIP credentials NOT expired ; renewed on each authorization.
+//
+// NOT im_account.sip_subscriber: the [access_token] session SIP credentials may be expired.
+// Either session_voip / session_token join may be LEFT ; NULL (unknown) - false.
+// Aliases: [s]ession, session_[t]oken, session_[v]oip.
+//
+// Shared by the [push_originate] (GetContact) and the [voip] (GetAuthorizations) filter,
+// so the Contact reported to be woken up and the devices to PUSH to never differ.
+func sqlVoipCanPushOriginate(s, t, v string) string {
+	return pgtypex.CompactSQL(fmt.Sprintf(`coalesce((
+	nullif(%[1]s.push_voip, 'null'::jsonb) NOTNULL
+	AND %[3]s.id NOTNULL -- SIP credentials issued
+	AND CASE WHEN %[2]s.id NOTNULL -- [access_token] active ?
+	         THEN %[2]s.revoked_at ISNULL AND (%[2]s.expires_at ISNULL OR %[2]s.expires_at > now())
+	          AND '%[4]s'::name = ANY(%[2]s.scope) -- case-sensitive (RFC 6749)
+	         ELSE %[3]s.expires_at > now() -- [JWT] ; renewed on each authorization
+	     END
+	), false)`, s, t, v, model.ScopeVoip))
+}
+
 // NOTE: no foreign keys between the related schemas,
 // so each reference is validated (resolved) separately: [ref] -> found ?
 var sqlSearchVoipContactQuery = pgtypex.CompactSQL(`
@@ -70,20 +95,14 @@ SELECT
   )
   WHEN NOT coalesce(c.is_bot, false) AND c.issuer_id != '` + model.IssuerWebitel + `' THEN EXISTS(
     -- [im] user ; active session (device) with VoIP PUSH registration and SIP credentials issued ;
-    -- NOT im_account.sip_subscriber: the [access_token] session credentials may be expired,
-    -- the device woken up gets the new ones with the next VoipAccount issued (Inspect)
+    -- see sqlVoipCanPushOriginate ; the same as GetAuthorizations(voip=true) devices to PUSH to
     SELECT 1 FROM im_account.session s
       JOIN im_account.session_voip v USING (id) -- [1:1] ; SIP credentials issued
       LEFT JOIN im_account.session_token t ON t.id = s.id -- [1:1] ; NULL - external (JWT) authorization
      WHERE (s.contact_id).id = c.id
        AND s.dc = c.domain_id
-       AND s.push_voip NOTNULL AND s.push_voip != 'null'::jsonb
        AND (@app::uuid ISNULL OR s.app_id = @app::uuid) -- [VIA] the App requested, if any
-       AND CASE WHEN t.id NOTNULL -- [access_token] active ?
-                THEN t.revoked_at ISNULL AND (t.expires_at ISNULL OR t.expires_at > now())
-                 AND '` + model.ScopeVoip + `'::name = ANY(t.scope) -- case-sensitive (RFC 6749)
-                ELSE v.expires_at > now() -- [JWT] ; renewed on each authorization
-            END
+       AND ` + sqlVoipCanPushOriginate("s", "t", "v") + `
   )
   ELSE false
   END

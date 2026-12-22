@@ -43,6 +43,33 @@ func NewSessionStore(dbo *postgres.DB) *SessionStore {
 
 var _ store.SessionStore = (*SessionStore)(nil)
 
+// sqlSearchSessionQuery lookup for IM user session(-s)
+var sqlSearchSessionQuery = pgtypex.CompactSQL(`
+	SELECT
+	-----------------------------
+		a.dc, a.id
+	, a.name, a.app_id
+	, a.ip, a.user_agent
+	, a.device_id, a.push_token, a.push_voip
+	, a.contact_id
+	, a.metadata
+	, a.created_at
+	-----------------------------
+	, v.auth_id, v.secret
+	, v.issued_at, v.expires_at
+	-----------------------------
+	, z.type, z.token, z.refresh, z.scope
+	, z.rotated_at, z.expires_at
+	, z.revoked_at -- , z.revoked_by
+	-----------------------------
+	-- , c.push_token
+	-----------------------------
+	FROM im_account.session a
+	LEFT JOIN im_account.session_token z ON a.id = z.id -- [1:1]
+	LEFT JOIN im_account.session_voip v ON a.id = v.id -- [1:1] ; SIP credentials
+	-- LEFT JOIN im_account.device c ON a.device_id = c.id -- [1:1]
+`)
+
 func (c *SessionStore) Search(req store.ListSessionRequest) (*model.SessionList, error) {
 
 	var (
@@ -73,31 +100,7 @@ func (c *SessionStore) Search(req store.ListSessionRequest) (*model.SessionList,
 
 	// return c.SearchV2(req)
 
-	query, args := `
-	SELECT
-	-----------------------------
-		a.dc, a.id
-	, a.name, a.app_id
-	, a.ip, a.user_agent
-	, a.device_id, a.push_token, a.push_voip
-	, a.contact_id
-	, a.metadata
-	, a.created_at
-	-----------------------------
-	, v.auth_id, v.secret
-	, v.issued_at, v.expires_at
-	-----------------------------
-	, z.type, z.token, z.refresh, z.scope
-	, z.rotated_at, z.expires_at
-	, z.revoked_at -- , z.revoked_by
-	-----------------------------
-	-- , c.push_token
-	-----------------------------
-	FROM im_account.session a
-	LEFT JOIN im_account.session_token z ON a.id = z.id -- [1:1]
-	LEFT JOIN im_account.session_voip v ON a.id = v.id -- [1:1] ; SIP credentials
-	-- LEFT JOIN im_account.device c ON a.device_id = c.id -- [1:1]
-	`, pgx.NamedArgs{}
+	query, args := sqlSearchSessionQuery, pgx.NamedArgs{}
 
 	// FILTER(s)
 	var where []string
@@ -160,17 +163,22 @@ func (c *SessionStore) Search(req store.ListSessionRequest) (*model.SessionList,
 		where = append(where, ("a.push_token " + cond))
 	}
 	if req.VoipToken != nil {
-		cond := "NOTNULL"
+		// VoIP PUSH reachable (can be woken up on the incoming call) ;
+		// the same condition as the voip.Contact [push_originate] ; see sqlVoipCanPushOriginate.
+		cond := sqlVoipCanPushOriginate("a", "z", "v")
 		if !*req.VoipToken {
-			cond = "ISNULL"
+			cond = "NOT " + cond
 		}
-		where = append(where, ("a.push_voip " + cond))
+		where = append(where, cond)
 	}
 
 	// WHERE: APPLY
 	if len(where) > 0 {
 		query += " WHERE " + strings.Join(where, " AND ")
 	}
+
+	// ORDER: stable pages (OFFSET) ; [id] the tie-breaker
+	query += " ORDER BY a.created_at, a.id"
 
 	// OFFSET .. LIMIT
 	if req.Page > 1 && req.Size > 0 {
