@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
@@ -24,6 +25,29 @@ type Config struct {
 	Profiler  appconfig.Profiler `mapstructure:"profiler"`
 	Recaptcha RecaptchaConfig    `mapstructure:"recaptcha"`
 	Voip      VoipConfig         `mapstructure:"voip"`
+	Push      PushConfig         `mapstructure:"push"`
+}
+
+type PushConfig struct {
+	Web PushWebConfig `mapstructure:"web"`
+}
+
+var subject atomic.Pointer[string]
+
+// PushSubject returns the current VAPID subject; unlike the Config fields it is
+// safe to read while hot reload replaces the config.
+func PushSubject() string {
+	if value := subject.Load(); value != nil {
+		return *value
+	}
+
+	return ""
+}
+
+type PushWebConfig struct {
+	Subject string `mapstructure:"subject"` // VAPID subject: mailto: or https: URI
+
+	KeyClients []string `mapstructure:"key_clients"` // mTLS peer names allowed to read the VAPID private key
 }
 
 // VoipConfig is the base VoIP / SIP calls configuration, issued to the
@@ -92,11 +116,18 @@ func LoadServerConfig() (*Config, error) {
 			return
 		}
 		*cfg = *newCfg
+		subject.Store(&newCfg.Push.Web.Subject)
 		slog.Info("config reloaded")
 	})
 
 	if err := cfg.validate(); err != nil {
 		return nil, err
+	}
+
+	subject.Store(&cfg.Push.Web.Subject)
+
+	if cfg.Push.Web.Subject == "" {
+		slog.Warn("config: push.web.subject is empty, direct web push is disabled")
 	}
 
 	return cfg, nil
@@ -131,6 +162,8 @@ func registerServiceFlags() {
 	pflag.Duration("recaptcha.timeout", 5*time.Second, "Google reCAPTCHA siteverify request timeout")
 
 	// list values: comma-separated in flags / env ; YAML list in the config file
+	pflag.String("push.web.subject", "", "Web Push: VAPID subject, a mailto: or https: URI")
+	pflag.String("push.web.key_clients", "im-delivery-service-client", "Web Push: mTLS peer names (CN or DNS SAN) allowed to read the VAPID private key")
 	pflag.String("voip.proxy", "", "VoIP: SIP outbound proxy URI(s), e.g.: sip:sip.example.org:5061;transport=tls;lr")
 	pflag.String("voip.registrar", "", "VoIP: SIP registrar URI, if differs from the proxy")
 	pflag.Int32("voip.expires", 0, "VoIP: SIP registration expiration (seconds) requested by the client")
@@ -176,12 +209,32 @@ func (c *Config) validate() error {
 	if err := c.Voip.validate(); err != nil {
 		return err
 	}
+
+	if err := c.Push.Web.validate(); err != nil {
+		return err
+	}
 	if c.Pubsub.URL == "" {
 		return errors.New("config: pubsub.url is required (use --pubsub.url, PUBSUB_URL, PUBSUB_URL_FILE or a pubsub.url systemd credential)")
 	}
 	if !strings.HasPrefix(c.Pubsub.URL, "amqp://") && !strings.HasPrefix(c.Pubsub.URL, "amqps://") {
 		return fmt.Errorf("config: pubsub.url must start with amqp:// or amqps://")
 	}
+	return nil
+}
+
+func (c *PushWebConfig) validate() error {
+	if c.Subject == "" {
+		return nil
+	}
+
+	parsed, err := url.Parse(c.Subject)
+
+	valid := err == nil && ((parsed.Scheme == "mailto" && parsed.Opaque != "") ||
+		(parsed.Scheme == "https" && parsed.Host != ""))
+	if !valid {
+		return errors.New("config: push.web.subject must be a mailto: or https: URI")
+	}
+
 	return nil
 }
 

@@ -998,7 +998,7 @@ func dataLogString(data any, codec ProtoCodec) string {
 	}
 	
 	if msg, is := data.(proto.Message); is {
-		text := codec.Format(msg)
+		text := codec.Format(redactMessage(msg))
 		text = strings.ReplaceAll(text, "\"", "'")
 		if !strings.HasPrefix(text, "{") {
 			text = "{" + text + "}" // prototext ; separate *type{data}
