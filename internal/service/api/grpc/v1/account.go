@@ -5,6 +5,7 @@ import (
 	"context"
 	"log/slog"
 	"net"
+	neturl "net/url"
 
 	"github.com/google/uuid"
 	// v1 "github.com/webitel/im-account-service/gen/auth/v1"
@@ -325,7 +326,8 @@ func (api *AccountService) RegisterDevice(ctx context.Context, req *v1.RegisterD
 				errors.Message("register: VoIP.(token) required"),
 			)
 		}
-		if voip.GetWeb() != nil {
+
+		if voip.GetWeb() != nil || voip.GetWebProxyToken() != "" {
 			return nil, errors.BadRequest(
 				errors.Status("VOIP_TOKEN_INVALID"),
 				errors.Message("register: VoIP.(web) PUSH not supported"),
@@ -1291,6 +1293,8 @@ func isValidPushToken(sub *v1.PUSHSubscription) bool {
 		return (regtoken.Apn != "")
 	case *v1.PUSHSubscription_Web:
 		return (regtoken.Web.GetEndpoint() != "")
+	case *v1.PUSHSubscription_WebProxyToken:
+		return (regtoken.WebProxyToken != "")
 	}
 	return false
 }
@@ -1316,7 +1320,72 @@ func checkPushServiceClient(pushClient *adminpb.PUSHServiceClient, sub *v1.PUSHS
 			)
 		}
 	case *v1.PUSHSubscription_Web:
-		// TODO
+		if pushClient.GetWebPush().GetPublicKey() == "" {
+			return errors.BadRequest(
+				errors.Status("NO_WEB_PUSH_SERVICE"),
+				errors.Message("register: no [app.service.push.web_push] keys"),
+			)
+		}
+
+		return validSubscription(sub.GetWeb())
+	case *v1.PUSHSubscription_WebProxyToken:
+		if pushClient.GetWeb().GetProxy() == "" {
+			return errors.BadRequest(
+				errors.Status("NO_WEB_PROXY_SERVICE"),
+				errors.Message("register: no [app.service.push.web.proxy] client configuration"),
+			)
+		}
 	}
 	return nil
+}
+
+func validSubscription(web *v1.WebPushSubscription) error {
+	endpoint, err := neturl.Parse(web.GetEndpoint())
+	point, secret := web.GetKey().GetP256Dh(), web.GetKey().GetAuth()
+
+	if err != nil || endpoint.Scheme != "https" || endpoint.Host == "" ||
+		len(point) != 65 || point[0] != 0x04 || len(secret) != 16 {
+		return errors.BadRequest(
+			errors.Status("WEB_SUBSCRIPTION_INVALID"),
+			errors.Message("register: PUSH.(web) needs https endpoint, 65-byte p256dh and 16-byte auth"),
+		)
+	}
+
+	return nil
+}
+
+// webPushKey returns the VAPID public key of the app.
+func webPushKey(app *model.Application) (*v1.GetWebPushKeyResponse, error) {
+	var key string
+	if app != nil {
+		key = app.Proto().GetService().GetPushService().GetWebPush().GetPublicKey()
+	}
+
+	if key == "" {
+		return nil, errors.NotFound(
+			errors.Status("NO_WEB_PUSH_KEY"),
+			errors.Message("app: no web push keys"),
+		)
+	}
+
+	return &v1.GetWebPushKeyResponse{PublicKey: key}, nil
+}
+
+// GetWebPushKey returns the VAPID public key of the caller's app.
+func (api *AccountService) GetWebPushKey(ctx context.Context, _ *v1.GetWebPushKeyRequest) (*v1.GetWebPushKeyResponse, error) {
+	rpc, err := api.Service.GetContext(
+		ctx, service.Authenticate{
+			Require: true,
+			Schemes: []service.AuthenticationScheme{
+				auth.TokenAuthentication{},
+				auth.JWTokenAuthentication{},
+			},
+		},
+	)
+
+	if err = cmp.Or(err, rpc.Error); err != nil {
+		return nil, err
+	}
+
+	return webPushKey(rpc.App)
 }
