@@ -129,6 +129,7 @@ require (
 
 require (
 	github.com/webitel/crypto/cryptostore v0.3.0
+	github.com/webitel/webitel-cryptoctl/schema v0.0.0-20261224113243-15fceea8a3f8
 	github.com/webitel/webitel-go-kit/appconfig v0.1.1-0.20261110114623-1cd41cd688ca
 )
 
