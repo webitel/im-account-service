@@ -29,51 +29,91 @@ func decodeConfig(ctx context.Context, codec *cryptoschema.Codec, config []byte)
 	}
 
 	// The library leaves a leaf it cannot open (wrong key, corrupt blob) as ciphertext.
-	if sealedLeaf(codec, plain) {
+	if _, sealed := dropSealed(codec, plain); sealed {
 		return nil, fmt.Errorf("%w: cannot decrypt config", store.ErrSecretCodec)
 	}
 
 	return plain, nil
 }
 
-func sealedLeaf(codec *cryptoschema.Codec, config []byte) bool {
+// openConfig decrypts config for reading. Leaves that cannot be decrypted are dropped and logged:
+// a broken secret must not take down the whole application (login, SearchApps).
+func (c *AppStore) openConfig(ctx context.Context, appID string, config []byte) ([]byte, error) {
+	plain, err := decodeConfig(ctx, c.codec, config)
+	if err == nil {
+		return plain, nil
+	}
+
+	usable, dropped := dropSealed(c.codec, config)
+	if !dropped {
+		return nil, err
+	}
+
+	c.logger.ErrorContext(ctx, "app config: secret dropped", "app_id", appID, "error", err)
+
+	return usable, nil
+}
+
+// dropSealed removes the managed leaves that are still ciphertext and reports whether there were any.
+func dropSealed(codec *cryptoschema.Codec, config []byte) ([]byte, bool) {
 	unit := codec.Schema().Units[crypto.AppUnit]
 	if unit == nil || unit.Fields["config"] == nil {
-		return false
+		return config, false
 	}
 
 	var doc map[string]any
 	if json.Unmarshal(config, &doc) != nil {
-		return false
+		return config, false
 	}
+
+	dropped := false
 
 	for _, attr := range unit.Fields["config"].Nested {
 		keys, err := attr.Segments()
-		if err != nil {
-			continue
-		}
-
-		var node any = doc
-		for _, key := range keys {
-			object, ok := node.(map[string]any)
-			if !ok {
-				break
-			}
-
-			node = object[key]
-		}
-
-		text, ok := node.(string)
-		if !ok {
-			continue
-		}
-
-		if _, sealed := cryptostore.UnframeText(text); sealed {
-			return true
+		if err == nil && dropLeaf(doc, keys) {
+			dropped = true
 		}
 	}
 
-	return false
+	if !dropped {
+		return config, false
+	}
+
+	usable, err := json.Marshal(doc)
+	if err != nil {
+		return config, false
+	}
+
+	return usable, true
+}
+
+func dropLeaf(object map[string]any, keys []string) bool {
+	if len(keys) == 0 {
+		return false
+	}
+
+	last := len(keys) - 1
+	for _, key := range keys[:last] {
+		child, ok := object[key].(map[string]any)
+		if !ok {
+			return false
+		}
+
+		object = child
+	}
+
+	text, ok := object[keys[last]].(string)
+	if !ok {
+		return false
+	}
+
+	if _, sealed := cryptostore.UnframeText(text); !sealed {
+		return false
+	}
+
+	delete(object, keys[last])
+
+	return true
 }
 
 func transformConfig(config []byte, apply func([]cryptoschema.Record) error) ([]byte, error) {

@@ -220,6 +220,14 @@ func (c *ApplicationService) GetWebPushSecret(ctx context.Context, req *impb.Get
 			break
 		}
 
+		// The store drops a private key it cannot decrypt.
+		if key.GetPrivateKey() == "" {
+			return nil, errors.Internal(
+				errors.Status("VAPID_KEY_FAILED"),
+				errors.Message("web push secret: cannot read web push key"),
+			)
+		}
+
 		if c.subject != nil {
 			key.Subject = c.subject()
 		}

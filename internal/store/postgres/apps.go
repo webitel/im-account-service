@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"github.com/google/uuid"
@@ -21,14 +22,16 @@ import (
 var _ store.AppStore = (*AppStore)(nil)
 
 type AppStore struct {
-	dbo   *postgres.DB
-	codec *cryptoschema.Codec
+	dbo    *postgres.DB
+	codec  *cryptoschema.Codec
+	logger *slog.Logger
 }
 
-func NewAppStore(dbo *postgres.DB, codec *cryptoschema.Codec) *AppStore {
+func NewAppStore(dbo *postgres.DB, codec *cryptoschema.Codec, logger *slog.Logger) *AppStore {
 	return &AppStore{
-		dbo:   dbo,
-		codec: codec,
+		dbo:    dbo,
+		codec:  codec,
+		logger: logger,
 	}
 }
 
@@ -116,7 +119,7 @@ func (c *AppStore) Search(req store.SearchAppRequest) (*model.ApplicationList, e
 			&row.About,
 			// config
 			pgtypex.ScanBytesFunc(func(src []byte) error {
-				plain, err := decodeConfig(req.Context, c.codec, src)
+				plain, err := c.openConfig(req.Context, row.GetId(), src)
 				if err != nil {
 					return err
 				}
