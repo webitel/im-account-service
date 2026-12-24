@@ -5,45 +5,21 @@ import (
 	"context"
 	"crypto/ecdh"
 	"encoding/base64"
-	"errors"
+	"fmt"
 	"log/slog"
-	"strings"
 	"testing"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/webitel/im-account-service/internal/model"
+	"github.com/webitel/im-account-service/internal/store"
 	impb "github.com/webitel/im-account-service/proto/gen/im/service/admin/v1"
 )
 
-type sealer struct{ err error }
-
-func (s sealer) EncryptText(_ context.Context, data []byte) (string, error) {
-	if s.err != nil {
-		return "", s.err
-	}
-
-	return "cbox:" + base64.RawURLEncoding.EncodeToString(data), nil
-}
-
-func unseal(t *testing.T, text string) []byte {
-	t.Helper()
-
-	raw, ok := strings.CutPrefix(text, "cbox:")
-	if !ok {
-		t.Fatalf("private_key = %q, want cbox: prefix", text)
-	}
-
-	data, err := base64.RawURLEncoding.DecodeString(raw)
-	if err != nil {
-		t.Fatalf("decode private_key: %v", err)
-	}
-
-	return data
-}
-
-func newVapidService(store *fakeAppStore, subject *string) *ApplicationService {
-	return NewApplicationService(store, slog.Default(), WithWebPush(sealer{}, func() string { return *subject }))
+func newVapidService(storage store.AppStore, subject *string) *ApplicationService {
+	return NewApplicationService(storage, slog.Default(), WithWebPush(func() string { return *subject }))
 }
 
 func plaintextLeaked(t *testing.T, msg proto.Message, private []byte) bool {
@@ -59,8 +35,7 @@ func plaintextLeaked(t *testing.T, msg proto.Message, private []byte) bool {
 		[]byte(base64.RawURLEncoding.EncodeToString(private)),
 		[]byte(base64.StdEncoding.EncodeToString(private)),
 	} {
-		// the encrypted frame legitimately carries the base64url form after the cbox: prefix
-		if bytes.Contains(bytes.ReplaceAll(wire, []byte("cbox:"+string(form)), nil), form) {
+		if bytes.Contains(wire, form) {
 			return true
 		}
 	}
@@ -93,7 +68,12 @@ func TestCreateApp_GeneratesVAPID(t *testing.T) {
 				t.Errorf("stored public_key = %q, want base64url of a 65-byte 0x04 point (err = %v)", stored.GetPublicKey(), err)
 			}
 
-			private, err := ecdh.P256().NewPrivateKey(unseal(t, stored.GetPrivateKey()))
+			scalar, err := base64.RawURLEncoding.DecodeString(stored.GetPrivateKey())
+			if err != nil || len(scalar) != 32 {
+				t.Fatalf("AC-S12-1: handed private_key: want base64url of 32 bytes, len = %d, err = %v", len(scalar), err)
+			}
+
+			private, err := ecdh.P256().NewPrivateKey(scalar)
 			if err != nil {
 				t.Fatalf("AC-S7-2: private_key is not a P-256 scalar: %v", err)
 			}
@@ -102,8 +82,12 @@ func TestCreateApp_GeneratesVAPID(t *testing.T) {
 				t.Error("AC-S7-2: private key does not match public_key")
 			}
 
-			if plaintextLeaked(t, fake.last.Proto(), private.Bytes()) || plaintextLeaked(t, resp, private.Bytes()) {
-				t.Error("AC-S7-3: plaintext private key found in the row or the response")
+			if got := resp.GetService().GetPushService().GetWebPush().GetPrivateKey(); got != "" {
+				t.Errorf("AC-S12-3: response private_key = %q, want empty", got)
+			}
+
+			if plaintextLeaked(t, resp, private.Bytes()) {
+				t.Error("AC-S12-3: plaintext private key found in the response")
 			}
 
 			if stored.GetSubject() != "" {
@@ -167,17 +151,37 @@ func TestCreateApp_KeepsPushInput(t *testing.T) {
 	}
 }
 
-func TestCreateApp_EncryptFails(t *testing.T) {
-	fake := &fakeAppStore{}
-	svc := NewApplicationService(fake, slog.Default(), WithWebPush(sealer{err: errors.New("no keyring")}, func() string { return "" }))
+func TestCreateApp_StoreEncodeFails(t *testing.T) {
+	fake := &secretStore{createErr: fmt.Errorf("encode config: %w", store.ErrSecretCodec)}
+	subject := ""
 
-	_, err := svc.CreateApp(context.Background(), &impb.CreateAppRequest{App: &impb.InputApp{Name: "a"}})
-	if err == nil {
-		t.Error("CreateApp() error = nil, want the encrypter error")
+	_, err := NewApplicationService(fake, slog.Default(), WithWebPush(func() string { return subject })).
+		CreateApp(context.Background(), &impb.CreateAppRequest{App: &impb.InputApp{Name: "a"}})
+
+	if got := errorStatus(err); got != "VAPID_KEY_FAILED" {
+		t.Errorf("AC-S12-6: status = %q, want VAPID_KEY_FAILED (err = %v)", got, err)
 	}
 
-	if fake.created != 0 {
-		t.Errorf("store.Create called %d times, want 0", fake.created)
+	if code := status.Code(err); code != codes.Internal {
+		t.Errorf("AC-S12-6: code = %v, want %v", code, codes.Internal)
+	}
+
+	if fake.stored != 0 {
+		t.Errorf("AC-S12-6: %d rows stored, want 0", fake.stored)
+	}
+}
+
+func TestSearchApps_StoreDecodeFails(t *testing.T) {
+	fake := &secretStore{searchErr: fmt.Errorf("decode config: %w", store.ErrSecretCodec)}
+	subject := ""
+
+	resp, err := newVapidService(fake, &subject).SearchApps(context.Background(), &impb.SearchAppRequest{})
+	if err == nil {
+		t.Fatal("AC-S12-6: SearchApps() error = nil, want the decode error")
+	}
+
+	if resp != nil {
+		t.Errorf("AC-S12-6: SearchApps() = %v, want no partial result", resp)
 	}
 }
 
@@ -185,7 +189,7 @@ func TestSearchApps_WebPushSubject(t *testing.T) {
 	keyed := model.ProtoApplication(&impb.Application{
 		Id: "keyed",
 		Service: &impb.AppService{PushService: &impb.PUSHServiceClient{
-			WebPush: &impb.PushWebPushClient{PublicKey: "pub", PrivateKey: "cbox:x", CreatedAt: 1},
+			WebPush: &impb.PushWebPushClient{PublicKey: "pub", PrivateKey: "plain-secret", CreatedAt: 1},
 		}},
 	})
 	keyless := model.ProtoApplication(&impb.Application{Id: "keyless"})
@@ -217,6 +221,18 @@ func TestSearchApps_WebPushSubject(t *testing.T) {
 
 		if apps["keyed"].GetService().GetPushService().GetWebPush().GetPublicKey() != "pub" {
 			t.Error("AC-S7-6: public_key must be kept")
+		}
+
+		if got := apps["keyed"].GetService().GetPushService().GetWebPush().GetPrivateKey(); got != "" {
+			t.Errorf("AC-S12-3: private_key = %q, want empty", got)
+		}
+
+		if got := apps["keyed"].GetService().GetPushService().GetWebPush().GetCreatedAt(); got != 1 {
+			t.Errorf("AC-S12-3: created_at = %d, want 1", got)
+		}
+
+		if got := keyed.Proto().GetService().GetPushService().GetWebPush().GetPrivateKey(); got != "plain-secret" {
+			t.Errorf("AC-S12-3: stored private_key = %q, want unchanged", got)
 		}
 
 		if apps["keyless"].GetService().GetPushService().GetWebPush() != nil {

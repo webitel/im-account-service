@@ -164,7 +164,7 @@ type PushWebPushClient struct {
 
 	// Public key: base64url without padding, 65-byte uncompressed P-256 point.
 	PublicKey string `protobuf:"bytes,1,opt,name=public_key,json=publicKey,proto3" json:"public_key,omitempty"`
-	// Private key as "cbox:" ciphertext; only the delivery service decrypts it.
+	// Private key, base64url: plaintext only in GetWebPushSecret; empty in SearchApps/CreateApp responses.
 	PrivateKey string `protobuf:"bytes,2,opt,name=private_key,json=privateKey,proto3" json:"private_key,omitempty"`
 	// Key creation time, unix milliseconds.
 	CreatedAt int64 `protobuf:"varint,3,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
